@@ -24,6 +24,37 @@ A simple bash script that converts manga image folders into PDFs. Handles single
 
 Output is written to `/path/to/manga_folder-PDF/`.
 
+## How it works
+
+```
+manga_folder/
+├── Vol01/              ─┐
+│   ├── Ch01/           │  each subfolder
+│   │   ├── 001.png     ├─ becomes one PDF
+│   │   └── 002.webp    │
+│   └── Ch02/           │
+│       └── 001.jpg    ─┘
+└── Vol02/             ─┐
+    └── 001.png        ─┘
+
+          │
+          │  manga2pdf.sh
+          ▼
+
+manga_folder-PDF/
+├── Vol01.pdf   (Ch01 + Ch02 merged, sorted)
+└── Vol02.pdf
+```
+
+No subfolders? The whole folder becomes one PDF:
+
+```
+MyManga/                    MyManga-PDF/
+├── 001.png                 └── MyManga.pdf
+├── 002.webp    ──────►
+└── 003.jpg
+```
+
 ## Folder structures supported
 
 **Single volume** (images in root):
