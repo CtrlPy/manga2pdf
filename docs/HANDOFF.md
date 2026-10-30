@@ -144,7 +144,7 @@ after iccfix   : /ICCBased N=3, 588 bytes, byte-identical: True
                  image stream still passthrough: /DCTDecode
 qpdf --check   : PASSED
 ```
-~90 lines. In production this should run **inline during conversion**, not as a post-pass, to avoid a read/write cycle. Preserved at `docs/spikes/icc/iccfix.go`.
+~90 lines. In production this should run **inline during conversion**, not as a post-pass, to avoid a read/write cycle. Preserved at `docs/_spikes/icc/iccfix.go`.
 
 ### 5.3 AVIF — SOLVED, but it costs size
 
@@ -297,7 +297,7 @@ The CLI binary needs no system libraries at all (fully static). **A TUI binary w
 4. **MediaBox DPI default** — 72 (pdfcpu) or 96 (img2pdf-compatible)?
 5. **MVP scope freeze** — the 10 scenarios in §1 as-is, or trimmed for a first release?
 6. **macOS** — build-only (honest, shippable) or block until someone verifies execution?
-7. **`.gitignore`** — created this session, **not committed**. Also: commit the preserved spike sources in `docs/spikes/`?
+7. **`.gitignore`** — created this session, **not committed**. Also: commit the preserved spike sources in `docs/_spikes/`?
 
 ---
 
@@ -336,7 +336,7 @@ The CLI binary needs no system libraries at all (fully static). **A TUI binary w
 - TUI concept, 6 screens — https://claude.ai/artifact/6aYRmV56T4A8qJez3LYzP2
 - Superseded Qt GUI concept, 7 screens — https://claude.ai/artifact/7K3cnuSz5oDhVLsNosz5YD
 
-**Preserved spike sources** — in this repo under `docs/spikes/`. These are **spike artifacts, not product code**; they exist so the next session does not have to re-derive the findings.
+**Preserved spike sources** — in this repo under `docs/_spikes/`. These are **spike artifacts, not product code**; they exist so the next session does not have to re-derive the findings.
 
 | path | what it proves |
 |---|---|
@@ -352,4 +352,4 @@ The CLI binary needs no system libraries at all (fully static). **A TUI binary w
 
 **Test data:** `Omoide Emanon/` — 174 MB, 77 real manga pages, kept in the working tree for development testing and excluded via `.gitignore`.
 
-**Lost with the session:** the scratchpad at `/tmp/claude-1000/<session-id>/scratchpad/` held build outputs, fixtures and raw measurement logs. Everything load-bearing has been copied into `docs/spikes/`; the rest is reproducible from the commands in this document.
+**Lost with the session:** the scratchpad at `/tmp/claude-1000/<session-id>/scratchpad/` held build outputs, fixtures and raw measurement logs. Everything load-bearing has been copied into `docs/_spikes/`; the rest is reproducible from the commands in this document.
