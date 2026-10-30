@@ -1,0 +1,225 @@
+package core
+
+import (
+	"archive/zip"
+	"context"
+	"fmt"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
+)
+
+// imageExts are the page formats we can embed. Decoding is handled by the
+// standard library plus golang.org/x/image; anything outside this set is
+// treated as a non-page file and ignored.
+var imageExts = map[string]bool{
+	".png": true, ".jpg": true, ".jpeg": true, ".webp": true,
+	".gif": true, ".bmp": true, ".tif": true, ".tiff": true,
+}
+
+var archiveExts = map[string]bool{".cbz": true, ".zip": true}
+
+func isImageExt(ext string) bool   { return imageExts[strings.ToLower(ext)] }
+func isArchiveExt(ext string) bool { return archiveExts[strings.ToLower(ext)] }
+
+// isHidden reports whether a directory entry should be skipped as metadata
+// rather than content — dotfiles, and macOS resource-fork companions.
+func isHidden(name string) bool {
+	return strings.HasPrefix(name, ".") || strings.HasPrefix(name, "__MACOSX")
+}
+
+// Scan inspects a folder or .cbz archive and works out what would be converted.
+// Nothing is read beyond directory metadata and archive indexes, so it stays
+// fast on large libraries.
+//
+// The structure rules match the original tool: subfolders become volumes with
+// their nested chapters merged, a folder of loose images becomes a single
+// volume, and images lying in the root alongside volume folders become a volume
+// of their own rather than being dropped.
+func Scan(ctx context.Context, src string) (*Plan, error) {
+	src = strings.TrimRight(src, string(filepath.Separator))
+	if src == "" {
+		return nil, fmt.Errorf("no source given")
+	}
+	abs, err := filepath.Abs(src)
+	if err == nil {
+		src = abs
+	}
+
+	info, err := os.Stat(src)
+	if err != nil {
+		return nil, fmt.Errorf("cannot read source: %w", err)
+	}
+
+	plan := &Plan{Source: src, Output: outputDirFor(src)}
+
+	if !info.IsDir() {
+		if !isArchiveExt(filepath.Ext(src)) {
+			return nil, fmt.Errorf("%s is not a folder or a .cbz archive", filepath.Base(src))
+		}
+		v, err := scanArchive(ctx, src)
+		if err != nil {
+			return nil, err
+		}
+		plan.Volumes = []Volume{v}
+		return finish(plan)
+	}
+
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		return nil, fmt.Errorf("cannot list %s: %w", filepath.Base(src), err)
+	}
+
+	taken := map[string]bool{}
+
+	var subdirs []string
+	for _, e := range entries {
+		if e.IsDir() && !isHidden(e.Name()) {
+			subdirs = append(subdirs, e.Name())
+		}
+	}
+	sort.Slice(subdirs, func(i, j int) bool { return NaturalLess(subdirs[i], subdirs[j]) })
+
+	for _, name := range subdirs {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		root := filepath.Join(src, name)
+		pages, err := collectPages(ctx, root, false)
+		if err != nil {
+			return nil, err
+		}
+		if len(pages) == 0 {
+			continue // a folder with no pages would only produce an empty PDF
+		}
+		plan.Volumes = append(plan.Volumes, Volume{
+			Name:     uniqueName(taken, name),
+			Root:     root,
+			Pages:    pages,
+			Selected: true,
+		})
+	}
+
+	// Images sitting directly in the source root. When there are no subfolders
+	// these are the whole manga; when there are, they are an extra volume that
+	// the original tool was careful not to lose.
+	rootPages, err := collectPages(ctx, src, true)
+	if err != nil {
+		return nil, err
+	}
+	if len(rootPages) > 0 {
+		plan.Volumes = append(plan.Volumes, Volume{
+			Name:     uniqueName(taken, filepath.Base(src)),
+			Root:     src,
+			Pages:    rootPages,
+			Shallow:  len(subdirs) > 0,
+			Selected: true,
+		})
+	}
+
+	return finish(plan)
+}
+
+func finish(plan *Plan) (*Plan, error) {
+	if len(plan.Volumes) == 0 {
+		return nil, fmt.Errorf("no images found in %s", filepath.Base(plan.Source))
+	}
+	return plan, nil
+}
+
+// collectPages gathers image files under root in reading order. With shallow
+// set, only files directly in root are taken, leaving subfolders to the volumes
+// that own them.
+func collectPages(ctx context.Context, root string, shallow bool) ([]Page, error) {
+	var pages []Page
+
+	walk := func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if p == root {
+				return nil
+			}
+			if shallow || isHidden(d.Name()) {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if isHidden(d.Name()) || !isImageExt(filepath.Ext(d.Name())) {
+			return nil
+		}
+		rel, relErr := filepath.Rel(root, p)
+		if relErr != nil {
+			rel = d.Name()
+		}
+		var size int64
+		if info, statErr := d.Info(); statErr == nil {
+			size = info.Size()
+		}
+		pages = append(pages, Page{Path: p, Rel: rel, Size: size})
+		return nil
+	}
+
+	if err := filepath.WalkDir(root, walk); err != nil {
+		return nil, err
+	}
+	sort.Slice(pages, func(i, j int) bool { return NaturalLess(pages[i].Rel, pages[j].Rel) })
+	return pages, nil
+}
+
+// scanArchive reads a .cbz index. Entry names are normalised and checked so a
+// crafted archive cannot describe a path outside the volume.
+func scanArchive(ctx context.Context, src string) (Volume, error) {
+	zr, err := zip.OpenReader(src)
+	if err != nil {
+		return Volume{}, fmt.Errorf("cannot open %s: %w", filepath.Base(src), err)
+	}
+	defer zr.Close()
+
+	var pages []Page
+	for _, f := range zr.File {
+		if err := ctx.Err(); err != nil {
+			return Volume{}, err
+		}
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		name := path.Clean(strings.ReplaceAll(f.Name, `\`, "/"))
+		if name == "." || path.IsAbs(name) || strings.HasPrefix(name, "../") {
+			continue // never let an archive entry escape its volume
+		}
+		if !isImageExt(path.Ext(name)) {
+			continue
+		}
+		skip := false
+		for _, seg := range strings.Split(name, "/") {
+			if isHidden(seg) {
+				skip = true
+				break
+			}
+		}
+		if skip {
+			continue
+		}
+		pages = append(pages, Page{
+			Path:    src,
+			Rel:     name,
+			Size:    int64(f.UncompressedSize64),
+			Archive: src,
+		})
+	}
+	sort.Slice(pages, func(i, j int) bool { return NaturalLess(pages[i].Rel, pages[j].Rel) })
+
+	if len(pages) == 0 {
+		return Volume{}, fmt.Errorf("no images found in %s", filepath.Base(src))
+	}
+	base := strings.TrimSuffix(filepath.Base(src), filepath.Ext(src))
+	return Volume{Name: base, Root: src, Pages: pages, Selected: true}, nil
+}
