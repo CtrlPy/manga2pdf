@@ -270,19 +270,8 @@ func (a *App) drawWorks(l layout) {
 		return
 	}
 
-	// The storyboard sits under the composition when there is room for it,
-	// so it is the first thing a short window loses.
-	tall := len(cat)
-	board := rows >= tall+storyboardRows+2 && pw >= storyboardCols
-	if board {
-		tall += storyboardRows + 1
-	}
-
 	x := x0 + (pw-width(show))/2
-	y := l.top + (rows-tall)/2
-	if board {
-		a.drawStoryboard(x0+(pw-storyboardCols)/2, y+len(cat)+1, frame)
-	}
+	y := l.top + (rows-len(cat))/2
 	for i := 0; i < show; i++ {
 		st := stBase.Foreground(moodWorking.color())
 		switch i {
@@ -378,42 +367,4 @@ func (a *App) keyConverting(ev *tcell.EventKey) {
 	if ev.Rune() == 'a' {
 		a.animate = !a.animate
 	}
-}
-
-// The storyboard: the frames the belt loops through, with the one on screen
-// lit. It is in the approved concept as a sheet for the eye rather than a
-// control, and it is drawn here for the same reason — it says at a glance
-// that the picture is a loop of six and not a program that has stopped.
-const (
-	storyboardFrame = 5
-	storyboardRows  = 3
-	storyboardCols  = beltFrames*(storyboardFrame+1) - 1
-)
-
-func (a *App) drawStoryboard(x0, y, frame int) {
-	a.text(x0, y, a.w(), stFaint,
-		fitRight(fmt.Sprintf("storyboard · %d frames", beltFrames), storyboardCols))
-	live := (frame / 2) % beltFrames
-	for i := 0; i < beltFrames; i++ {
-		st := stFaint
-		if i == live {
-			st = stAccent
-		}
-		x := x0 + i*(storyboardFrame+1)
-		// One page travelling, which is the whole of what the loop does.
-		row := []rune("     ")
-		if i < storyboardFrame {
-			row[i] = '▤'
-		} else {
-			row[storyboardFrame-1] = '▰'
-		}
-		a.text(x, y+1, x+storyboardFrame, st, string(row))
-		a.text(x, y+2, x+storyboardFrame, st, "═════")
-	}
-}
-
-// w is the screen width, for the clip bounds the drawing helpers take.
-func (a *App) w() int {
-	w, _ := a.screen.Size()
-	return w
 }

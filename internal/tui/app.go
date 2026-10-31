@@ -24,6 +24,7 @@ const (
 	statePreview
 	stateConverting
 	stateDone
+	stateLog
 )
 
 // App holds everything the interface needs. All mutation happens on the event
@@ -72,6 +73,11 @@ type App struct {
 	// converting screen is measured from it.
 	queue   []queueItem
 	started time.Time
+	// elapsed is how long the finished run took, frozen when it ended so the
+	// results screen does not go on counting.
+	elapsed time.Duration
+	// logI is where the error log is scrolled to.
+	logI int
 	// animate is whether the composition moves. It is on by default and the
 	// reader can turn it off.
 	animate bool
@@ -248,6 +254,7 @@ func runWith(ctx context.Context, screen tcell.Screen, source string, caps termi
 			a.onVolumeDone(ev.name, ev.skip)
 		case *doneEvent:
 			a.result, a.convErr = ev.res, ev.err
+			a.elapsed = time.Since(a.started)
 			a.state = stateDone
 		case *tcell.EventKey:
 			a.err = ""
@@ -290,19 +297,9 @@ func (a *App) onKey(ctx context.Context, ev *tcell.EventKey) bool {
 	case stateConverting:
 		a.keyConverting(ev)
 	case stateDone:
-		switch ev.Rune() {
-		case 'q':
-			return true
-		case 'n':
-			a.result, a.convErr = nil, nil
-			a.reloadPlan(ctx)
-		case 'o':
-			a.openOutputFolder()
-		}
-		if ev.Key() == tcell.KeyEscape {
-			a.result, a.convErr = nil, nil
-			a.reloadPlan(ctx)
-		}
+		return a.keyDone(ctx, ev)
+	case stateLog:
+		return a.keyLog(ev)
 	}
 	return false
 }

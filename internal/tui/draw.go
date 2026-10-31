@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 
@@ -53,6 +52,8 @@ func (a *App) draw() {
 	case stateDone:
 		a.animating = true
 		a.drawDone(w, h)
+	case stateLog:
+		a.drawLog(w, h)
 	}
 	a.screen.Show()
 	// Anything written straight to the terminal goes after the paint, or the
@@ -536,119 +537,6 @@ func max(a, b int) int {
 		return a
 	}
 	return b
-}
-
-// ── done ─────────────────────────────────────────────────────────────────────
-
-func (a *App) drawDone(w, h int) {
-	res := a.result
-
-	// The heading states the outcome rather than the fact that the run ended:
-	// "DONE" over a run that wrote nothing is the one thing the screen must
-	// never say.
-	outcome := core.OutcomeNothing
-	if res != nil {
-		outcome = res.Outcome()
-	}
-	m, tagText, tagColour, head := moodDone, "DONE", colJade, "everything converted"
-	switch outcome {
-	case core.OutcomePartial:
-		m, tagText, tagColour, head = moodWarning, "PARTLY DONE", colAmber, "some volumes were left out"
-	case core.OutcomeNothing:
-		m, tagText, tagColour, head = moodWarning, "NOTHING WRITTEN", colVermilion, "no PDF was produced"
-	}
-	a.tag(1, 4, w, tagColour, tagText)
-	a.text(cols(tagText)+5, 4, w, stBase, head)
-	a.hline(5, w)
-
-	sprite := m.sprite(a.frame)
-	mst := stBase.Foreground(m.color())
-	for i, row := range sprite {
-		a.text(4, 7+i, w, mst, row)
-	}
-
-	y := 7
-	x0 := 20
-	if res != nil && len(res.Volumes) > 0 {
-		a.text(x0, y, w, stBase.Bold(true), plural(len(res.Volumes), "PDF")+" written")
-		y++
-		a.text(x0, y, w, stDim, fmt.Sprintf("%s → %s", humanBytes(res.SourceBytes), humanBytes(res.OutputBytes)))
-		if res.SourceBytes > 0 && res.Saved() > 0 {
-			a.text(x0+30, y, w, stOK,
-				fmt.Sprintf("saves %d%%", 100*res.Saved()/res.SourceBytes))
-		}
-		y += 2
-		for _, v := range res.Volumes {
-			if y >= h-4 {
-				break
-			}
-			a.text(x0, y, w, stOK, "◉")
-			stat := fmt.Sprintf("%d pages  %s", v.Pages, humanBytes(v.OutputBytes))
-			nameRoom := w - x0 - cols(stat) - 6
-			a.text(x0+2, y, w, stBase, fitRight(filepath.Base(v.Path), nameRoom))
-			a.text(w-cols(stat)-2, y, w, stDim, stat)
-			y++
-		}
-	} else if a.convErr != nil && res == nil {
-		a.text(x0, y, w, stWarn, a.convErr.Error())
-		y += 2
-	}
-
-	y = a.drawLeftOut(x0, y, w, h, res)
-
-	hints := []string{"o open folder", "n convert again", "q quit"}
-	if res != nil && len(res.Conflicts()) > 0 {
-		// The answer to a conflict lives on the plan screen, so point at it
-		// rather than at a flag that cannot be typed here.
-		hints = []string{"n back to the plan — ⏎ there offers replace or keep both", "o open folder", "q quit"}
-	}
-	a.keybar(h-1, w, hints)
-}
-
-// drawLeftOut reports what did not make it, keeping volumes and pages apart.
-// Counting a missing volume among skipped pages once made a missing book read
-// as a cosmetic warning.
-func (a *App) drawLeftOut(x0, y, w, h int, res *core.Result) int {
-	if res == nil {
-		return y
-	}
-	type group struct {
-		items []core.Skipped
-		label string
-		noun  string
-	}
-	groups := []group{
-		{res.Conflicts(), "already in the output folder", "volume"},
-		{res.Failures(), "could not be converted", "volume"},
-		{res.SkippedPages(), "unreadable", "page"},
-	}
-	for _, g := range groups {
-		if len(g.items) == 0 || y >= h-3 {
-			continue
-		}
-		y++
-		a.text(x0, y, w, stWarn, fmt.Sprintf("⚠ %s %s", plural(len(g.items), g.noun), g.label))
-		y++
-		for i, sk := range g.items {
-			if i >= 3 || y >= h-3 {
-				if i == 3 {
-					a.text(x0+2, y, w, stFaint, fmt.Sprintf("… and %d more", len(g.items)-3))
-					y++
-				}
-				break
-			}
-			line := sk.Volume
-			if sk.Page != "" {
-				line += " · " + sk.Page
-			}
-			if sk.Kind != core.SkipExists {
-				line += " — " + sk.Reason
-			}
-			a.text(x0+2, y, w, stDim, fitRight(line, w-x0-4))
-			y++
-		}
-	}
-	return y
 }
 
 // keybar draws the key hints, dropping what will not fit. The last hint is
