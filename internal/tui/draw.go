@@ -490,40 +490,6 @@ func (a *App) drawOutput(y, w int) {
 	a.text(noteX, y, w, nst, note)
 }
 
-// ── converting ───────────────────────────────────────────────────────────────
-
-func (a *App) drawConverting(w, h int) {
-	p := a.progress
-	a.tag(1, 4, w, colAmber, "CONVERTING")
-	a.text(14, 4, w, stBase, p.VolumeName)
-	a.hline(5, w)
-
-	// The mascot keeps the wait feeling alive without pulling attention from
-	// the numbers.
-	sprite := moodWorking.sprite(a.frame)
-	mst := stBase.Foreground(moodWorking.color())
-	sy := 7
-	for i, row := range sprite {
-		a.text(4, sy+i, w, mst, row)
-	}
-
-	x0 := 20
-	a.text(x0, sy+1, w, stBase,
-		fmt.Sprintf("volume %d of %d", max(p.Volume, 1), max(p.Volumes, 1)))
-	a.text(x0, sy+2, w, stDim, fmt.Sprintf("page %d of %d", p.Page, p.Pages))
-
-	barW := w - x0 - 6
-	if barW > 50 {
-		barW = 50
-	}
-	a.bar(x0, sy+4, barW, frac(p.Page, p.Pages), colAmber)
-	a.bar(x0, sy+5, barW, overallFrac(p), colJade)
-	a.text(x0+barW+2, sy+4, w, stWarn, fmt.Sprintf("%3.0f%%", 100*frac(p.Page, p.Pages)))
-	a.text(x0+barW+2, sy+5, w, stOK, "total")
-
-	a.keybar(h-1, w, []string{"esc cancel — finished volumes are kept"})
-}
-
 func (a *App) bar(x, y, w int, f float64, c tcell.Color) {
 	if f < 0 {
 		f = 0

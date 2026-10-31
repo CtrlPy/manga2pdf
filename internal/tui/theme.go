@@ -92,3 +92,65 @@ func (m mood) color() tcell.Color {
 		return colDim
 	}
 }
+
+// The conveyor: pages travelling along a belt and dropping into the stack.
+// Six columns of travel, which at twelve frames a second is a page every half
+// second — about the pace of a real conversion, so the picture is not telling
+// a different story from the numbers.
+const beltFrames = 6
+
+func beltSprite(frame int) []string {
+	const w = 12
+	phase := frame % beltFrames
+	top := []rune("            ")
+	fall := []rune("            ")
+	// Three pages, spaced evenly, each a little further along than the last.
+	for i := 0; i < 3; i++ {
+		x := (phase + i*4) % 12
+		if x < w {
+			top[x] = '▤'
+		}
+		if x+1 < w {
+			fall[x+1] = '╲'
+		}
+	}
+	return []string{
+		"            ",
+		string(top),
+		string(fall),
+		"═══════════▸",
+		"            ",
+		"            ",
+	}
+}
+
+// The stack of finished pages. It fills as the volume does, so the picture
+// and the bar below it are saying the same thing.
+func stackSprite(done float64) []string {
+	if done < 0 {
+		done = 0
+	}
+	if done > 1 {
+		done = 1
+	}
+	rows := int(done*3 + 0.5)
+	fill := func(i int) string {
+		if 3-i <= rows {
+			return " ▕▰▰▰▰▰▰▏ "
+		}
+		return " ▕      ▏ "
+	}
+	return []string{
+		"  ▁▁▁▁▁▁  ",
+		fill(1),
+		fill(2),
+		fill(3),
+		"  ▔▔▔▔▔▔  ",
+		"   PDF    ",
+	}
+}
+
+// The mascot's feet, which the converting screen shows and the others do not:
+// the composition stands on a line there, and five rows of cat above nothing
+// floats.
+const mascotFeet = "   ▘    ▝   "

@@ -67,6 +67,14 @@ type App struct {
 	progress core.Progress
 	result   *core.Result
 	convErr  error
+	// queue is one entry per volume being converted, in the order the core
+	// takes them, and started is when the run began — the clock on the
+	// converting screen is measured from it.
+	queue   []queueItem
+	started time.Time
+	// animate is whether the composition moves. It is on by default and the
+	// reader can turn it off.
+	animate bool
 
 	// preview
 	caps termimg.Caps
@@ -121,6 +129,13 @@ type progressEvent struct {
 // while a text field has the keyboard.
 type quitEvent struct{ tcell.EventTime }
 
+// Posted as each volume finishes, with what became of it.
+type volumeEvent struct {
+	tcell.EventTime
+	name string
+	skip *core.Skipped
+}
+
 // Posted when a conversion finishes.
 type doneEvent struct {
 	tcell.EventTime
@@ -166,6 +181,7 @@ func runWith(ctx context.Context, screen tcell.Screen, source string, caps termi
 		autoTier: true,
 		panX:     0.5,
 		panY:     0.5,
+		animate:  true,
 	}
 	a.thumbs = newThumbCache(func() { a.requestDraw() })
 	a.scans = newScanner(ctx, func() { a.requestDraw() })
@@ -227,7 +243,9 @@ func runWith(ctx context.Context, screen tcell.Screen, source string, caps termi
 				continue // nothing is moving; skip the repaint
 			}
 		case *progressEvent:
-			a.progress = ev.p
+			a.onProgress(ev.p)
+		case *volumeEvent:
+			a.onVolumeDone(ev.name, ev.skip)
 		case *doneEvent:
 			a.result, a.convErr = ev.res, ev.err
 			a.state = stateDone
@@ -270,9 +288,7 @@ func (a *App) onKey(ctx context.Context, ev *tcell.EventKey) bool {
 	case statePreview:
 		return a.keyPreview(ev)
 	case stateConverting:
-		if ev.Key() == tcell.KeyEscape && a.cancel != nil {
-			a.cancel()
-		}
+		a.keyConverting(ev)
 	case stateDone:
 		switch ev.Rune() {
 		case 'q':
@@ -499,6 +515,7 @@ func (a *App) startConversion(ctx context.Context, onConflict core.Conflict) {
 	a.progress = core.Progress{}
 	a.err = ""
 
+	a.startQueue()
 	plan, profile := a.plan, a.profile
 	go func() {
 		res, err := core.Convert(cctx, plan, core.Options{
@@ -508,6 +525,9 @@ func (a *App) startConversion(ctx context.Context, onConflict core.Conflict) {
 				// Handing the value to the event loop rather than writing
 				// the field keeps App single-threaded.
 				_ = a.screen.PostEvent(&progressEvent{p: p})
+			},
+			OnVolume: func(name string, skip *core.Skipped) {
+				_ = a.screen.PostEvent(&volumeEvent{name: name, skip: skip})
 			},
 		})
 		cancel()
