@@ -167,6 +167,10 @@ func finish(plan *Plan) (*Plan, error) {
 func collectPages(ctx context.Context, root string, shallow bool) ([]Page, []watch, error) {
 	var pages []Page
 	var seen []watch
+	// How many entries each directory held, counted as the walk passes them.
+	// Every child gets one call, including the ones that are then skipped, so
+	// this is the same number a directory read would give afterwards.
+	counts := map[string]int{}
 
 	walk := func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -174,6 +178,9 @@ func collectPages(ctx context.Context, root string, shallow bool) ([]Page, []wat
 		}
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if p != root {
+			counts[filepath.Dir(p)]++
 		}
 		if d.IsDir() {
 			// The root is taken as given — a source the user named explicitly
@@ -193,16 +200,19 @@ func collectPages(ctx context.Context, root string, shallow bool) ([]Page, []wat
 		if relErr != nil {
 			rel = d.Name()
 		}
-		var size int64
+		page := Page{Path: p, Rel: rel}
 		if info, statErr := d.Info(); statErr == nil {
-			size = info.Size()
+			page.Size, page.Mod = info.Size(), info.ModTime()
 		}
-		pages = append(pages, Page{Path: p, Rel: rel, Size: size})
+		pages = append(pages, page)
 		return nil
 	}
 
 	if err := filepath.WalkDir(root, walk); err != nil {
 		return nil, nil, err
+	}
+	for i := range seen {
+		seen[i].count = counts[seen[i].path]
 	}
 	sort.Slice(pages, func(i, j int) bool { return NaturalLess(pages[i].Rel, pages[j].Rel) })
 	return pages, seen, nil
@@ -246,6 +256,7 @@ func scanArchive(ctx context.Context, src string) (Volume, error) {
 			Path:    src,
 			Rel:     name,
 			Size:    int64(f.UncompressedSize64),
+			Mod:     f.Modified,
 			Archive: src,
 		})
 	}

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // A plan is shown before it is converted, and a front end may hold one for a
@@ -137,5 +138,140 @@ func TestScan_ASourceWhoseOwnNameIsHiddenIsStillScanned(t *testing.T) {
 	}
 	if len(plan.Volumes) != 1 || len(plan.Volumes[0].Pages) != 1 {
 		t.Errorf("got %d volumes, want one with one page", len(plan.Volumes))
+	}
+}
+
+// Directory times tell whether the *set* of pages changed. They say nothing
+// about a page rewritten in place, and that matters: the plan promises how
+// many pages a file will hold and marks the ones that will be skipped, and
+// both of those are read from what the page was when it was scanned.
+
+func TestPlan_NoticesAPageRewrittenInPlace(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "Vol01")
+	page := filepath.Join(src, "001.png")
+	writePNG(t, page)
+	writePNG(t, filepath.Join(src, "002.png"))
+
+	plan := mustScan(t, src)
+	// The same name, more content — a page rescanned at a better resolution,
+	// or a download finishing into a name it had already created.
+	bigger := make([]byte, 4096)
+	copy(bigger, []byte{0x89, 'P', 'N', 'G'})
+	if err := os.WriteFile(page, bigger, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !plan.Stale() {
+		t.Error("a page was replaced and the plan did not notice")
+	}
+}
+
+// The case that costs something: the plan would otherwise promise a page the
+// conversion is about to skip.
+func TestPlan_NoticesAPageTruncatedToNothing(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "Vol01")
+	page := filepath.Join(src, "001.png")
+	writePNG(t, page)
+
+	plan := mustScan(t, src)
+	if n := len(plan.Volumes[0].Unreadable()); n != 0 {
+		t.Fatalf("a fresh scan already reports %d unreadable pages", n)
+	}
+	if err := os.WriteFile(page, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !plan.Stale() {
+		t.Error("a page became unreadable and the plan still promised it")
+	}
+}
+
+// A page rewritten with the same content at the same moment is the same page.
+// Telling otherwise would mean reading every page to hash it, which costs as
+// much as converting.
+func TestPlan_APageRewrittenIdenticallyIsNotAChange(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "Vol01")
+	page := filepath.Join(src, "001.png")
+	writePNG(t, page)
+
+	plan := mustScan(t, src)
+	info, err := os.Stat(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(page, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(page, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if plan.Stale() {
+		t.Error("rewriting a page with its own content was taken for a change")
+	}
+}
+
+// Content that changes without the size changing is what a time stamp is for.
+func TestPlan_NoticesAPageChangedWithoutChangingSize(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "Vol01")
+	page := filepath.Join(src, "001.png")
+	writePNG(t, page)
+
+	plan := mustScan(t, src)
+	data, err := os.ReadFile(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data[len(data)-1] ^= 0xff
+	// A second on, so the change is visible however coarse the clock is.
+	if err := os.WriteFile(page, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	later := time.Now().Add(time.Second)
+	if err := os.Chtimes(page, later, later); err != nil {
+		t.Fatal(err)
+	}
+	if !plan.Stale() {
+		t.Error("a page changed without changing size and the plan did not notice")
+	}
+}
+
+func TestPlan_NoticesAPageThatWentAway(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "Vol01")
+	writePNG(t, filepath.Join(src, "001.png"))
+	writePNG(t, filepath.Join(src, "002.png"))
+
+	plan := mustScan(t, src)
+	if err := os.Remove(filepath.Join(src, "001.png")); err != nil {
+		t.Fatal(err)
+	}
+	if !plan.Stale() {
+		t.Error("a page was deleted and the plan did not notice")
+	}
+}
+
+// Pages inside an archive cannot change without the archive changing, so they
+// are not stat'ed one by one — there is nothing on disk to stat.
+func TestPlan_AnArchivesPagesAreCoveredByTheArchive(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "pages")
+	for _, n := range []string{"001.png", "002.png", "003.png"} {
+		writePNG(t, filepath.Join(dir, n))
+	}
+	cbz := filepath.Join(root, "Vol01.cbz")
+	zipDir(t, dir, cbz)
+
+	plan := mustScan(t, cbz)
+	if plan.Stale() {
+		t.Fatal("a freshly scanned archive is already stale")
+	}
+	// Changing a page inside the folder the archive was built from must not
+	// register: the archive is what was scanned.
+	if err := os.WriteFile(filepath.Join(dir, "001.png"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if plan.Stale() {
+		t.Error("something outside the archive was taken for a change inside it")
 	}
 }
