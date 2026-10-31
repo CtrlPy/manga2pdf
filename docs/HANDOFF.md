@@ -1073,3 +1073,44 @@ Tested by building the state and drawing it, rather than by racing a real
 conversion to catch it mid-flight — the screen is a function of that state and
 nothing else, and three tests in this package had already been caught waiting
 on work they could not see finish.
+
+### 14.8 B5 — results, the error log, and retrying
+
+**Every volume that was asked for appears, whatever became of it.** The list
+is built by pairing what the conversion reported with the order the reader
+chose, so a volume that failed is in its place with the reason beside it
+rather than missing — which is the version of this screen that makes the
+reader open a folder and count.
+
+Four states, four marks: written whole, written with pages left out, could not
+be converted, left alone because a file was already there.
+
+**Sizes are given both ways and growth is reported as clearly as saving.** The
+lossless profile wraps the pages untouched and the PDF around them is not free,
+so a volume can come out larger — measured on the owner's corpus at 43.6 MB
+from 41.8 MB. A screen that only knows how to say "saves 6%" says nothing at
+all in that case. Each row carries `104.0 MB → 98.0 MB` and `-6%` or `+4%`, and
+the summary says it in words.
+
+**The elapsed time is said at the precision it deserves.** A conversion that
+finished in four tenths of a second reported as `00:00` reads as a clock that
+is not working, so under ten seconds it is `0.4 s`, under a minute `43 s`, and
+beyond that `01:12`.
+
+**`e` opens the error log** — every page and volume that did not make it, with
+the reason in full and, where something was in the way, the path of the file
+that was. The results screen has room for the first of them; a run over a
+library can leave dozens.
+
+**`r` retries what was left out**, and only that. The source is scanned afresh
+first, because the usual reason a page could not be read is that it was still
+being downloaded. The volumes that came out whole are left unticked, so nothing
+that worked is touched — and where a file is already in place the ordinary
+`ALREADY THERE` question is asked before anything is replaced. Verified end to
+end: two torn pages, retry, and the conflict dialog offering replace, keep both,
+skip and cancel.
+
+The storyboard strip is **gone from the running converting screen** on the
+owner's decision: the six-frame loop stays as the animation and as the visual
+documentation of it, but the reader sees the composition, not a demonstration
+of its frames.
