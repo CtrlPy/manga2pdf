@@ -958,3 +958,75 @@ volume, which made testing the interface against real manga awkward — and
 awkward enough that it was done wrong, converting a volume by accident. The
 quality and the output folder are chosen on screen, so the conversion options
 are not read when it is passed.
+
+### 14.6 B2 — the conversion plan
+
+The screen that was already there, told to say the things the concept's first
+board says and the things the owner asked for.
+
+**What will be lost is said twice.** A volume with a page that cannot be read
+carries `⚠` in the list, where the choice is made, and the pages pane names the
+page — `⚠ 003.jpg unreadable — will be skipped`. One column in the list carries
+one mark, and a page that will be lost outranks a file that will be asked
+about: the second is a question, the first is a loss.
+
+**The source row describes the source and the summary describes the output.**
+`3 volumes · 412 pages · 287 MB` for what was found, and under the list
+`selected 3 of 4` with `output 412 pages · 287 MB` for what was chosen. They
+were previously one row that mixed the two, counting all the volumes but only
+the selected pages.
+
+**The pages pane says what the volume is made of** — `Ch001 … Ch012 · 148
+pages` — from `Volume.Chapters()`. The volume's name is on the left and lit up,
+so the room goes to the chapters rather than repeating it.
+
+**The notes on the right of the grid are placed most important first**, each
+from the edge inward, and what no longer fits is dropped. A page that will be
+lost is therefore never the one that falls off; the renderer the preview would
+use yields to it.
+
+#### Thumbnails: quadrants, archives, and three measurements
+
+They are drawn with the cell renderer from B3 rather than their own half-block
+code. Three things came out of that:
+
+**Archives now have thumbnails at all.** They went through `core.ReadPage`, so
+a `.cbz` is no longer a grid of empty placeholders — which is what the owner's
+own `.zip` volumes showed until now.
+
+**Resampling was costing two thirds of a second a thumbnail.** A filter's cost
+grows with how far it reaches, and reducing a scanned page to twenty cells
+makes it reach across hundreds of source pixels per output pixel. Halving the
+image down first — a handful of passes over ever-smaller images, the whole
+chain about twice the first — leaves the filter a reduction it can do in one
+reach. Laying the image out flat before halving matters as much: reading a
+pixel out of a JPEG's three planes converts it from Y′CbCr every time, four
+times per output pixel.
+
+| per thumbnail | before | after |
+|---|---|---|
+| turning a 1280×1885 JPEG into cells | 143 ms | 20 ms |
+| a 4045×1800 JPEG | 397 ms | 67 ms |
+| a 1280×1830 palette PNG | 40 ms | 31 ms |
+
+**Decoding is now what is left**, and it is not ours: 86–254 ms for a JPEG
+against under ten for a palette PNG. A screenful of twelve is therefore a
+second or two of placeholders built one at a time, which is the first
+impression of the plan screen — so they are built on four workers and measured
+at **442–483 ms**. The cost is memory, briefly: a 4045×1800 page is about 11 MB
+decoded and 29 MB again while it is laid out flat, so four at once can hold
+something over a hundred megabytes for a moment. That is the trade this product
+has already chosen.
+
+#### Two tests that were passing on timing
+
+Both were waiting for a word that appears before the work behind it finishes.
+One counted half-block runs to decide whether a wider terminal drew more pages,
+which counted how many thumbnails had finished decoding; the other waited for
+`of 4 shown`, which `4 of 4 shown` satisfies while the filter is still being
+typed. They are now waits on a condition, through `waitUntil`, and the suite
+was run ten times over to say so.
+
+Also recorded, because it looks like a failure and is not: **`go test -race
+./internal/core` takes about 616 s and so exceeds Go's default 600 s test
+timeout.** It needs `-timeout 30m`.
