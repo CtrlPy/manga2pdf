@@ -174,6 +174,14 @@ type Options struct {
 	OnConflict Conflict
 	// Progress, if set, is called as pages are processed.
 	Progress func(Progress)
+	// OnVolume, if set, is called once as each volume finishes, with nil when
+	// it was written and the reason when it was not.
+	//
+	// It exists because a front end showing a queue cannot work this out from
+	// Progress: that says which volume is being written, not what became of
+	// the ones behind it, and a volume that failed shown as done is the
+	// screen telling the reader they have a book they do not have.
+	OnVolume func(name string, skip *Skipped)
 	// Workers bounds how many pages are encoded at once. Zero picks the
 	// default, which is what every front end uses; it exists so the trade-off
 	// between throughput and memory can be measured rather than assumed.
@@ -233,7 +241,13 @@ func Convert(ctx context.Context, plan *Plan, opts Options) (*Result, error) {
 				}
 			}
 			res.Skipped = append(res.Skipped, skip)
+			if opts.OnVolume != nil {
+				opts.OnVolume(vol.Name, &skip)
+			}
 			continue
+		}
+		if opts.OnVolume != nil {
+			opts.OnVolume(vol.Name, nil)
 		}
 		res.Volumes = append(res.Volumes, vr)
 		res.Skipped = append(res.Skipped, vr.Skipped...)
