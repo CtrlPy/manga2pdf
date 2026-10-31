@@ -38,10 +38,21 @@ type App struct {
 
 	// plan
 	plan    *core.Plan
+	source  string // what was scanned, so the plan can be refreshed
 	volI    int
 	pageI   int
 	profile core.Profile
 	focus   int // 0 = volumes, 1 = pages
+
+	// The output folder is edited in place on its own row rather than in a
+	// dialog, so the plan stays on screen while it is being changed.
+	editing bool
+	editBuf string
+
+	// conflicts holds the output files already on disk, while the user is
+	// being asked what to do about them. Nothing is ever replaced without
+	// that answer.
+	conflicts []string
 
 	// conversion
 	cancel   context.CancelFunc
@@ -75,6 +86,10 @@ type progressEvent struct {
 	tcell.EventTime
 	p core.Progress
 }
+
+// Posted when the context is cancelled, so a signal ends the interface even
+// while a text field has the keyboard.
+type quitEvent struct{ tcell.EventTime }
 
 // Posted when a conversion finishes.
 type doneEvent struct {
@@ -129,6 +144,11 @@ func RunWith(ctx context.Context, screen tcell.Screen, source string) error {
 		}
 	}()
 
+	go func() {
+		<-ctx.Done()
+		_ = screen.PostEvent(&quitEvent{})
+	}()
+
 	a.draw()
 	for {
 		ev := screen.PollEvent()
@@ -138,6 +158,8 @@ func RunWith(ctx context.Context, screen tcell.Screen, source string) error {
 		switch ev := ev.(type) {
 		case *tcell.EventResize:
 			screen.Sync()
+		case *quitEvent:
+			return nil
 		case *redrawEvent:
 			// fall through to draw
 		case *tickEvent:
@@ -151,6 +173,7 @@ func RunWith(ctx context.Context, screen tcell.Screen, source string) error {
 			a.result, a.convErr = ev.res, ev.err
 			a.state = stateDone
 		case *tcell.EventKey:
+			a.err = ""
 			if quit := a.onKey(ctx, ev); quit {
 				return nil
 			}
@@ -193,12 +216,13 @@ func (a *App) onKey(ctx context.Context, ev *tcell.EventKey) bool {
 			return true
 		case 'n':
 			a.result, a.convErr = nil, nil
-			a.state = statePlan
+			a.reloadPlan(ctx)
 		case 'o':
 			a.openOutputFolder()
 		}
 		if ev.Key() == tcell.KeyEscape {
-			a.state = statePlan
+			a.result, a.convErr = nil, nil
+			a.reloadPlan(ctx)
 		}
 	}
 	return false
@@ -241,6 +265,14 @@ func (a *App) keyPlan(ctx context.Context, ev *tcell.EventKey) bool {
 		}
 		return false
 	}
+	if a.editing {
+		a.keyEditOutput(ev)
+		return false
+	}
+	if a.conflicts != nil {
+		a.keyConflict(ctx, ev)
+		return false
+	}
 	switch ev.Key() {
 	case tcell.KeyUp:
 		if a.focus == 0 {
@@ -263,7 +295,7 @@ func (a *App) keyPlan(ctx context.Context, ev *tcell.EventKey) bool {
 	case tcell.KeyTab:
 		a.focus = 1 - a.focus
 	case tcell.KeyEnter:
-		a.startConversion(ctx)
+		a.convertOrAsk(ctx)
 	case tcell.KeyEscape:
 		a.state = stateBrowse
 	}
@@ -292,8 +324,61 @@ func (a *App) keyPlan(ctx context.Context, ev *tcell.EventKey) bool {
 		a.profile = core.ProfileBalanced
 	case '3':
 		a.profile = core.ProfileCompact
+	case 'o':
+		a.editing, a.editBuf, a.err = true, a.plan.Output, ""
 	}
 	return false
+}
+
+// keyEditOutput runs the inline editor on the OUTPUT row. The path is only
+// checked, never created, until the conversion starts.
+func (a *App) keyEditOutput(ev *tcell.EventKey) {
+	switch ev.Key() {
+	case tcell.KeyEnter:
+		dir := expandHome(strings.TrimSpace(a.editBuf))
+		if st := core.CheckOutput(dir); !st.OK() {
+			a.err = st.Err.Error()
+			return
+		}
+		a.plan.Output, a.editing, a.err = dir, false, ""
+	case tcell.KeyEscape:
+		a.editing, a.err = false, ""
+	case tcell.KeyBackspace, tcell.KeyBackspace2:
+		if r := []rune(a.editBuf); len(r) > 0 {
+			a.editBuf = string(r[:len(r)-1])
+		}
+	case tcell.KeyCtrlU:
+		a.editBuf = ""
+	case tcell.KeyCtrlW:
+		a.editBuf = dropLastSegment(a.editBuf)
+	case tcell.KeyTab:
+		a.editBuf = completePath(a.editBuf)
+	case tcell.KeyRune:
+		a.editBuf += string(ev.Rune())
+	}
+}
+
+// keyConflict answers the "these files are already there" question. The four
+// answers are the whole decision: nothing is overwritten by default, and
+// cancelling leaves everything as it was.
+func (a *App) keyConflict(ctx context.Context, ev *tcell.EventKey) {
+	if ev.Key() == tcell.KeyEscape {
+		a.conflicts = nil
+		return
+	}
+	switch ev.Rune() {
+	case 'r':
+		a.conflicts = nil
+		a.startConversion(ctx, core.ConflictReplace)
+	case 'k':
+		a.conflicts = nil
+		a.startConversion(ctx, core.ConflictRename)
+	case 's':
+		a.conflicts = nil
+		a.startConversion(ctx, core.ConflictSkip)
+	case 'q':
+		a.conflicts = nil
+	}
 }
 
 func (a *App) openDir(dir string) {
@@ -337,16 +422,59 @@ func (a *App) loadPlan(ctx context.Context, src string) {
 		a.state = stateBrowse
 		return
 	}
-	a.plan, a.err = plan, ""
+	a.plan, a.source, a.err = plan, src, ""
 	a.volI, a.pageI, a.focus = 0, 0, 0
+	a.editing, a.conflicts = false, nil
 	a.state = statePlan
 }
 
-func (a *App) startConversion(ctx context.Context) {
-	if a.plan == nil || len(a.plan.Selected()) == 0 {
-		a.err = "no volumes selected"
+// reloadPlan rescans the source, so a second conversion sees the folder as it
+// is now — pages added, PDFs deleted — rather than as it was when it was first
+// opened.
+func (a *App) reloadPlan(ctx context.Context) {
+	if a.source == "" {
+		a.state = statePlan
 		return
 	}
+	output, selected := a.plan.Output, map[string]bool{}
+	for _, v := range a.plan.Volumes {
+		selected[v.Name] = v.Selected
+	}
+	volI := a.volI
+
+	a.loadPlan(ctx, a.source)
+	if a.plan == nil {
+		return
+	}
+	// A rescan must not quietly undo the choices already made on this screen.
+	a.plan.Output = output
+	for i := range a.plan.Volumes {
+		if was, ok := selected[a.plan.Volumes[i].Name]; ok {
+			a.plan.Volumes[i].Selected = was
+		}
+	}
+	a.volI = clamp(volI, 0, len(a.plan.Volumes)-1)
+}
+
+// convertOrAsk starts the conversion, first asking about any output files that
+// are already there.
+func (a *App) convertOrAsk(ctx context.Context) {
+	if a.plan == nil || len(a.plan.Selected()) == 0 {
+		a.err = "no volumes selected — press space to pick one"
+		return
+	}
+	if st := core.CheckOutput(a.plan.Output); !st.OK() {
+		a.err = st.Err.Error() + " — press o to choose another folder"
+		return
+	}
+	if existing := a.plan.Conflicts(a.profile); len(existing) > 0 {
+		a.conflicts = existing
+		return
+	}
+	a.startConversion(ctx, core.ConflictSkip)
+}
+
+func (a *App) startConversion(ctx context.Context, onConflict core.Conflict) {
 	cctx, cancel := context.WithCancel(ctx)
 	a.cancel = cancel
 	a.state = stateConverting
@@ -356,8 +484,8 @@ func (a *App) startConversion(ctx context.Context) {
 	plan, profile := a.plan, a.profile
 	go func() {
 		res, err := core.Convert(cctx, plan, core.Options{
-			Profile: profile,
-			Force:   false,
+			Profile:    profile,
+			OnConflict: onConflict,
 			Progress: func(p core.Progress) {
 				// Handing the value to the event loop rather than writing
 				// the field keeps App single-threaded.
@@ -367,6 +495,69 @@ func (a *App) startConversion(ctx context.Context) {
 		cancel()
 		_ = a.screen.PostEvent(&doneEvent{res: res, err: err})
 	}()
+}
+
+// expandHome turns a leading ~ into the home directory, which is how a path
+// gets typed in a terminal.
+func expandHome(path string) string {
+	if path != "~" && !strings.HasPrefix(path, "~"+string(filepath.Separator)) {
+		return path
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return path
+	}
+	return filepath.Join(home, strings.TrimPrefix(path, "~"))
+}
+
+func dropLastSegment(path string) string {
+	trimmed := strings.TrimRight(path, string(filepath.Separator))
+	if i := strings.LastIndexByte(trimmed, filepath.Separator); i >= 0 {
+		return trimmed[:i+1]
+	}
+	return ""
+}
+
+// completePath extends a typed path as far as the existing folders allow,
+// which is how an existing output folder gets chosen without leaving the
+// screen or typing it out in full.
+func completePath(path string) string {
+	expanded := expandHome(path)
+	dir, prefix := filepath.Dir(expanded), filepath.Base(expanded)
+	if expanded == "" || strings.HasSuffix(expanded, string(filepath.Separator)) {
+		dir, prefix = strings.TrimSuffix(expanded, string(filepath.Separator)), ""
+		if dir == "" {
+			dir = "."
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return path
+	}
+	var matches []string
+	for _, e := range entries {
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), prefix) {
+			continue
+		}
+		if prefix == "" && strings.HasPrefix(e.Name(), ".") {
+			continue // hidden folders only show up once they are asked for
+		}
+		matches = append(matches, e.Name())
+	}
+	if len(matches) == 0 {
+		return path
+	}
+	common := matches[0]
+	for _, m := range matches[1:] {
+		for !strings.HasPrefix(m, common) {
+			common = common[:len(common)-1]
+		}
+	}
+	out := filepath.Join(dir, common)
+	if len(matches) == 1 {
+		out += string(filepath.Separator)
+	}
+	return out
 }
 
 // openOutputFolder asks the desktop to show the result. It is best-effort:

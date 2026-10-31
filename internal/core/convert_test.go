@@ -187,7 +187,7 @@ func TestConvert_ExistingOutputIsNotOverwrittenUnlessForced(t *testing.T) {
 	if err := os.MkdirAll(plan.Output, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	existing := filepath.Join(plan.Output, "Vol.pdf")
+	existing := plan.OutputPath(plan.Volumes[0], ProfileOriginal)
 	if err := os.WriteFile(existing, []byte("precious"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +200,7 @@ func TestConvert_ExistingOutputIsNotOverwrittenUnlessForced(t *testing.T) {
 		t.Fatal("the existing PDF was overwritten")
 	}
 
-	res, err = Convert(context.Background(), plan, Options{Profile: ProfileOriginal, Force: true})
+	res, err = Convert(context.Background(), plan, Options{Profile: ProfileOriginal, OnConflict: ConflictReplace})
 	if err != nil {
 		t.Fatalf("forced convert: %v", err)
 	}

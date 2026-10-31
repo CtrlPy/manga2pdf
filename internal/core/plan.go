@@ -6,6 +6,8 @@
 package core
 
 import (
+	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 )
@@ -53,8 +55,26 @@ func (v Volume) Bytes() int64 {
 	return n
 }
 
-// OutputName is the volume's PDF file name.
-func (v Volume) OutputName() string { return v.Name + ".pdf" }
+// NameStyle selects how an output file is named.
+type NameStyle int
+
+const (
+	// NameWithProfile appends the quality it was converted at — Vol01_compact.pdf.
+	// The same volume can then be converted twice and kept side by side, which
+	// is the only way to compare two qualities without juggling folders.
+	NameWithProfile NameStyle = iota
+	// NamePlain is the original tool's naming — Vol01.pdf. The compatibility
+	// wrapper uses it so existing scripts keep finding their files.
+	NamePlain
+)
+
+// OutputName builds a volume's PDF file name.
+func OutputName(volume string, p Profile, style NameStyle) string {
+	if style == NamePlain {
+		return volume + ".pdf"
+	}
+	return volume + "_" + p.String() + ".pdf"
+}
 
 // Plan is the result of scanning a source: what was found and what would be
 // written. It is shown to the user before anything is converted, so problems
@@ -64,8 +84,41 @@ type Plan struct {
 	Source string
 	// Output is the directory the PDFs will be written to.
 	Output string
+	// Names selects how output files are named. The zero value carries the
+	// quality profile in the name.
+	Names NameStyle
 	// Volumes are in reading order.
 	Volumes []Volume
+}
+
+// OutputPath is the file a volume would be written to at the given quality.
+// Front ends show it before converting and the converter writes it, so what
+// the user is promised and what lands on disk cannot drift apart.
+func (p *Plan) OutputPath(v Volume, prof Profile) string {
+	return filepath.Join(p.Output, OutputName(v.Name, prof, p.Names))
+}
+
+// Conflicts lists the output files that already exist for the selected
+// volumes, so a front end can ask once, up front, instead of discovering them
+// one at a time half way through.
+func (p *Plan) Conflicts(prof Profile) []string {
+	var out []string
+	for _, v := range p.Selected() {
+		path := p.OutputPath(v, prof)
+		if _, err := os.Stat(path); err == nil {
+			out = append(out, path)
+		}
+	}
+	return out
+}
+
+// SelectAll marks every volume for conversion. The command line uses it: the
+// original tool converted everything under the folder it was given, including
+// images lying loose in the root, and that is still its contract.
+func (p *Plan) SelectAll() {
+	for i := range p.Volumes {
+		p.Volumes[i].Selected = true
+	}
 }
 
 // Selected returns the volumes marked for conversion.
@@ -117,6 +170,22 @@ func uniqueName(taken map[string]bool, name string) string {
 	}
 }
 
+// uniqueFile returns path, or path with a counter before the extension, so
+// writing never destroys a file that is already there.
+func uniqueFile(path string) string {
+	if _, err := os.Stat(path); err != nil {
+		return path
+	}
+	ext := filepath.Ext(path)
+	stem := strings.TrimSuffix(path, ext)
+	for i := 2; ; i++ {
+		candidate := stem + " (" + itoa(i) + ")" + ext
+		if _, err := os.Stat(candidate); err != nil {
+			return candidate
+		}
+	}
+}
+
 func itoa(i int) string {
 	if i == 0 {
 		return "0"
@@ -139,4 +208,75 @@ func outputDirFor(src string) string {
 		src = strings.TrimSuffix(src, ext)
 	}
 	return src + "-PDF"
+}
+
+// OutputState describes whether a chosen output directory can actually be
+// used. A front end asks before converting so a bad path is a sentence on
+// screen rather than a failure half way through a long run.
+type OutputState struct {
+	// Exists is true when the directory is already there.
+	Exists bool
+	// WillCreate is true when it is missing but can be created.
+	WillCreate bool
+	// Err explains why the path cannot be used, and is nil when it can.
+	Err error
+}
+
+// OK reports whether converting into this path can go ahead.
+func (s OutputState) OK() bool { return s.Err == nil }
+
+// CheckOutput inspects a candidate output directory without creating anything.
+func CheckOutput(dir string) OutputState {
+	if strings.TrimSpace(dir) == "" {
+		return OutputState{Err: errors.New("no output folder given")}
+	}
+	info, err := os.Stat(dir)
+	switch {
+	case err == nil && !info.IsDir():
+		return OutputState{Exists: true, Err: errors.New("that path is a file, not a folder")}
+	case err == nil:
+		if err := probeWritable(dir); err != nil {
+			return OutputState{Exists: true, Err: errors.New("the folder is not writable")}
+		}
+		return OutputState{Exists: true}
+	case !os.IsNotExist(err):
+		return OutputState{Err: err}
+	}
+
+	// Missing: it can be created if some existing ancestor allows it.
+	parent := dir
+	for {
+		next := filepath.Dir(parent)
+		if next == parent {
+			return OutputState{Err: errors.New("the folder cannot be created there")}
+		}
+		parent = next
+		info, err := os.Stat(parent)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return OutputState{Err: err}
+		}
+		if !info.IsDir() {
+			return OutputState{Err: errors.New("the path runs through a file")}
+		}
+		if err := probeWritable(parent); err != nil {
+			return OutputState{Err: errors.New("no permission to create it there")}
+		}
+		return OutputState{WillCreate: true}
+	}
+}
+
+// probeWritable settles the question by trying, rather than reading mode bits:
+// permission on Linux is more than the mode, and the only honest test is a
+// write.
+func probeWritable(dir string) error {
+	f, err := os.CreateTemp(dir, ".manga2pdf-*")
+	if err != nil {
+		return err
+	}
+	name := f.Name()
+	f.Close()
+	return os.Remove(name)
 }

@@ -112,17 +112,25 @@ func Scan(ctx context.Context, src string) (*Plan, error) {
 	// Images sitting directly in the source root. When there are no subfolders
 	// these are the whole manga; when there are, they are an extra volume that
 	// the original tool was careful not to lose.
+	//
+	// That second case is also how a folder picks up images that have nothing
+	// to do with the manga — a cover someone dropped there, an icon, anything.
+	// They stay in the plan, because a loose page can be the one you want, but
+	// they start unselected: a volume made of leftovers is offered, never
+	// assumed. The rule is structural rather than a guess at file names, which
+	// manga pages are free to share.
 	rootPages, err := collectPages(ctx, src, true)
 	if err != nil {
 		return nil, err
 	}
 	if len(rootPages) > 0 {
+		shallow := len(subdirs) > 0
 		plan.Volumes = append(plan.Volumes, Volume{
 			Name:     uniqueName(taken, filepath.Base(src)),
 			Root:     src,
 			Pages:    rootPages,
-			Shallow:  len(subdirs) > 0,
-			Selected: true,
+			Shallow:  shallow,
+			Selected: !shallow,
 		})
 	}
 

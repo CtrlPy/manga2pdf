@@ -28,6 +28,8 @@ Options:
   -p, --profile NAME   original (default), balanced, or compact
   -o, --output DIR     where to write the PDFs (default: <source>-PDF)
   -f, --force          replace PDFs that already exist
+      --names STYLE    profile (default) names files Vol01_balanced.pdf;
+                       plain names them Vol01.pdf
   -q, --quiet          only report problems
   -V, --version        print the version
   -h, --help           print this help
@@ -36,6 +38,9 @@ Quality profiles:
   original   pages are embedded untouched; a JPEG stays byte-identical
   balanced   re-encodes for a smaller file, keeping lettering sharp
   compact    smaller still, for reading on a tablet
+
+The quality is part of the file name, so the same volume can be converted at
+two qualities and the results kept side by side.
 
 A page that cannot be read is skipped and named; the rest of the volume is
 still written. Existing PDFs are never replaced unless you pass --force.
@@ -51,6 +56,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		profile     string
 		output      string
 		force       bool
+		names       string
 		quiet       bool
 		showVersion bool
 		showHelp    bool
@@ -61,6 +67,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&output, "o", "", "")
 	fs.BoolVar(&force, "force", false, "")
 	fs.BoolVar(&force, "f", false, "")
+	fs.StringVar(&names, "names", "profile", "")
 	fs.BoolVar(&quiet, "quiet", false, "")
 	fs.BoolVar(&quiet, "q", false, "")
 	fs.BoolVar(&showVersion, "version", false, "")
@@ -103,6 +110,16 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "manga2pdf: unknown profile %q (original, balanced, compact)\n", profile)
 		return 2
 	}
+	var style core.NameStyle
+	switch names {
+	case "profile":
+		style = core.NameWithProfile
+	case "plain":
+		style = core.NamePlain
+	default:
+		fmt.Fprintf(stderr, "manga2pdf: unknown name style %q (profile, plain)\n", names)
+		return 2
+	}
 
 	plan, err := core.Scan(ctx, rest[0])
 	if err != nil {
@@ -120,32 +137,62 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if output != "" {
 		plan.Output = output
 	}
+	plan.Names = style
+	// The original tool converted everything under the folder it was given,
+	// loose images in the root included. On the command line the folder you
+	// named is the choice you made, so nothing here is left out; the interface
+	// is where volumes are picked one by one.
+	plan.SelectAll()
+
+	if st := core.CheckOutput(plan.Output); !st.OK() {
+		fmt.Fprintf(stderr, "manga2pdf: cannot write to %s — %v\n", plan.Output, st.Err)
+		return 1
+	}
 
 	if !quiet {
 		fmt.Fprintf(stdout, "Source  %s\n", plan.Source)
 		fmt.Fprintf(stdout, "Output  %s\n", plan.Output)
 		fmt.Fprintf(stdout, "        %d volume(s), %d pages, %s — profile %s\n\n",
 			len(plan.Volumes), plan.Pages(), humanBytes(plan.Bytes()), prof)
+		for _, v := range plan.Selected() {
+			fmt.Fprintf(stdout, "  → %s\n", core.OutputName(v.Name, prof, plan.Names))
+		}
+		fmt.Fprintln(stdout)
 	}
+
+	onConflict := core.ConflictSkip
+	if force {
+		onConflict = core.ConflictReplace
+	}
+
+	// A counter that rewrites its own line is for a terminal. Redirected to a
+	// file it becomes one line per page, which buries the result it is meant
+	// to introduce, so there it reports once per volume instead.
+	live := isTerminal(stdout)
 
 	var lastVolume string
 	res, err := core.Convert(ctx, plan, core.Options{
-		Profile: prof,
-		Force:   force,
+		Profile:    prof,
+		OnConflict: onConflict,
 		Progress: func(p core.Progress) {
 			if quiet {
 				return
 			}
 			if p.VolumeName != lastVolume {
-				if lastVolume != "" {
+				if lastVolume != "" && live {
 					fmt.Fprintln(stdout)
 				}
 				lastVolume = p.VolumeName
+				if !live {
+					fmt.Fprintf(stdout, "  %s  %d pages\n", p.VolumeName, p.Pages)
+				}
 			}
-			fmt.Fprintf(stdout, "\r  %s  page %d/%d", p.VolumeName, p.Page, p.Pages)
+			if live {
+				fmt.Fprintf(stdout, "\r  %s  page %d/%d", p.VolumeName, p.Page, p.Pages)
+			}
 		},
 	})
-	if !quiet && lastVolume != "" {
+	if !quiet && lastVolume != "" && live {
 		fmt.Fprintln(stdout)
 	}
 
@@ -157,20 +204,28 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if !quiet {
 		fmt.Fprintln(stdout)
 		for _, v := range res.Volumes {
-			line := fmt.Sprintf("  %-28s %4d pages  %9s", v.Name+".pdf", v.Pages, humanBytes(v.OutputBytes))
+			line := fmt.Sprintf("  %-32s %4d pages  %9s",
+				filepath.Base(v.Path), v.Pages, humanBytes(v.OutputBytes))
 			if v.Pages < v.PagesTotal {
-				line += fmt.Sprintf("  (%d skipped)", v.PagesTotal-v.Pages)
+				line += fmt.Sprintf("  (%d of %d pages skipped)", v.PagesTotal-v.Pages, v.PagesTotal)
 			}
 			fmt.Fprintln(stdout, line)
 		}
 	}
 
-	for _, s := range res.Skipped {
-		where := s.Volume
-		if s.Page != "" {
-			where += " · " + s.Page
-		}
-		fmt.Fprintf(stderr, "  skipped: %s — %s\n", where, s.Reason)
+	// Volumes and pages are reported apart: a missing volume is a missing book,
+	// and counting it among skipped pages once made one look like the other.
+	for _, s := range res.Conflicts() {
+		fmt.Fprintf(stderr, "  not converted: %s — %s\n", s.Volume, s.Reason)
+	}
+	if len(res.Conflicts()) > 0 && !force {
+		fmt.Fprintln(stderr, "  pass --force to replace them, or -o to write elsewhere")
+	}
+	for _, s := range res.Failures() {
+		fmt.Fprintf(stderr, "  failed: %s — %s\n", s.Volume, s.Reason)
+	}
+	for _, s := range res.SkippedPages() {
+		fmt.Fprintf(stderr, "  skipped page: %s · %s — %s\n", s.Volume, s.Page, s.Reason)
 	}
 
 	if !quiet && len(res.Volumes) > 0 {
@@ -182,13 +237,31 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout)
 	}
 
-	if len(res.Volumes) == 0 {
+	switch res.Outcome() {
+	case core.OutcomeComplete:
+		return 0
+	case core.OutcomePartial:
+		return 1 // something was left out; say so in the exit code
+	default:
+		if !quiet {
+			fmt.Fprintln(stdout, "Nothing was written.")
+		}
 		return 1
 	}
-	if len(res.Skipped) > 0 {
-		return 1 // something was left out; say so in the exit code
+}
+
+// isTerminal reports whether this writer is a terminal, which is what decides
+// between a live counter and a line per volume.
+func isTerminal(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	if !ok {
+		return false
 	}
-	return 0
+	info, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	return info.Mode()&os.ModeCharDevice != 0
 }
 
 func humanBytes(n int64) string {
@@ -203,5 +276,3 @@ func humanBytes(n int64) string {
 	}
 	return fmt.Sprintf("%.1f %cB", float64(n)/float64(div), "KMGT"[exp])
 }
-
-var _ = os.Stdout

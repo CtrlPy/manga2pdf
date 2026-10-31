@@ -2,7 +2,9 @@ package tui
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -152,10 +154,11 @@ func (a *App) drawPlan(w, h int) {
 	}
 
 	a.tag(1, 4, w, colVermilion, "SOURCE")
-	a.text(10, 4, w, stBase, a.plan.Source)
 	meta := fmt.Sprintf("%s · %d pages · %s",
 		plural(len(a.plan.Volumes), "volume"), a.plan.Pages(), humanBytes(a.plan.Bytes()))
-	a.text(w-len(meta)-2, 4, w, stDim, meta)
+	metaX := w - len([]rune(meta)) - 2
+	a.text(10, 4, w, stBase, elideLeft(a.plan.Source, metaX-12))
+	a.text(metaX, 4, w, stDim, meta)
 	a.hline(5, w)
 
 	top, bottom := 6, h-5
@@ -166,9 +169,40 @@ func (a *App) drawPlan(w, h int) {
 	a.hline(bottom, w)
 	a.drawQuality(bottom+1, w)
 	a.drawOutput(bottom+2, w)
-	a.keybar(h-1, w, []string{
-		"↑↓ move", "space select", "a all", "→ pages", "1 2 3 quality", "⏎ convert", "q quit",
-	})
+
+	switch {
+	case a.conflicts != nil:
+		a.drawConflictAsk(h-1, w)
+	case a.err != "":
+		// The status row carries the complaint: it is where the keys are, so
+		// it is where the eye already is.
+		a.hline(h-2, w)
+		a.text(2, h-1, w, stAccent, "⚠ "+a.err)
+	case a.editing:
+		a.keybar(h-1, w, []string{"⏎ accept", "tab complete", "^w up", "^u clear", "esc cancel"})
+	default:
+		a.keybar(h-1, w, []string{
+			"↑↓ move", "space select", "a all", "→ pages",
+			"1 2 3 quality", "o output", "⏎ convert", "q quit",
+		})
+	}
+}
+
+// drawConflictAsk replaces the key hints with the question, so the answer is
+// where the user is already looking and nothing covers the plan.
+func (a *App) drawConflictAsk(y, w int) {
+	a.hline(y-1, w)
+	x := a.tag(1, y, w, colAmber, "ALREADY THERE")
+	x = a.text(x+1, y, w, stWarn,
+		fmt.Sprintf("%s in the output folder", plural(len(a.conflicts), "file")))
+	x = a.text(x+2, y, w, stBase, "r")
+	x = a.text(x+1, y, w, stDim, "replace")
+	x = a.text(x+2, y, w, stBase, "k")
+	x = a.text(x+1, y, w, stDim, "keep both")
+	x = a.text(x+2, y, w, stBase, "s")
+	x = a.text(x+1, y, w, stDim, "skip them")
+	x = a.text(x+2, y, w, stBase, "esc")
+	a.text(x+1, y, w, stDim, "cancel")
 }
 
 func (a *App) drawVolumes(top, bottom int) {
@@ -199,6 +233,15 @@ func (a *App) drawVolumes(top, bottom int) {
 		}
 		a.text(4, y, leftPaneWidth, st, name)
 		count := fmt.Sprintf("%d", len(v.Pages))
+		if a.outputExists(v) {
+			// Already converted at this quality: say so here, so the question
+			// at the end is never a surprise.
+			est := stWarn
+			if i == a.volI {
+				est = stSelected
+			}
+			a.text(leftPaneWidth-len(count)-3, y, leftPaneWidth, est, "•")
+		}
 		cst := stDim
 		if i == a.volI {
 			cst = stSelected
@@ -212,13 +255,45 @@ func (a *App) drawVolumes(top, bottom int) {
 		fmt.Sprintf("selected %d of %d", sel, len(a.plan.Volumes)))
 }
 
+// outputExists reports whether this volume's PDF is already in the output
+// folder at the quality currently chosen.
+func (a *App) outputExists(v core.Volume) bool {
+	if !v.Selected {
+		return false
+	}
+	_, err := os.Stat(a.plan.OutputPath(v, a.profile))
+	return err == nil
+}
+
 func (a *App) drawPages(x0, top, w, bottom int) {
 	if a.volI >= len(a.plan.Volumes) {
 		return
 	}
 	vol := a.plan.Volumes[a.volI]
 	a.text(x0, top, w, stHeading, "PAGES")
-	a.text(x0+7, top, w, stDim, fmt.Sprintf("%s · %d pages", vol.Name, len(vol.Pages)))
+	x := a.text(x0+7, top, w, stDim, fmt.Sprintf("%d pages", len(vol.Pages)))
+
+	// The file this volume would produce, spelled out: the name carries the
+	// quality, so it changes as the quality does.
+	x = a.text(x+2, top, w, stDim, "→ ")
+	st := stOK
+	switch {
+	case !vol.Selected:
+		st = stFaint
+	case a.outputExists(vol):
+		st = stWarn
+	}
+	x = a.text(x, top, w, st, core.OutputName(vol.Name, a.profile, a.plan.Names))
+	switch {
+	case vol.Shallow && !vol.Selected:
+		// Why this one is not ticked: it is whatever was lying loose in the
+		// source folder, which is rarely the manga.
+		a.text(x+2, top, w, stDim, "loose files in the source folder")
+	case !vol.Selected:
+		a.text(x+2, top, w, stDim, "not selected")
+	case a.outputExists(vol):
+		a.text(x+2, top, w, stDim, "already there")
+	}
 
 	cols := (w - x0) / (thumbW + 2)
 	if cols < 1 {
@@ -281,16 +356,47 @@ func (a *App) drawQuality(y, w int) {
 	}
 }
 
+// drawOutput is the OUTPUT row, which doubles as the editor for the folder the
+// PDFs go to. Editing happens on the row itself: the plan stays on screen, and
+// the full path being written to is always the thing in front of you.
 func (a *App) drawOutput(y, w int) {
 	x := a.tag(1, y, w, colJade, "OUTPUT")
-	a.text(x, y, w, stBase, a.plan.Output)
-	if a.profile != core.ProfileOriginal {
-		note := "estimate shown after conversion"
-		a.text(w-len(note)-2, y, w, stDim, note)
-	} else {
-		note := "lossless — pages embedded unchanged"
-		a.text(w-len(note)-2, y, w, stDim, note)
+
+	if a.editing {
+		st := core.CheckOutput(expandHome(strings.TrimSpace(a.editBuf)))
+		note, nst := "✓ ready", stOK
+		switch {
+		case st.Err != nil:
+			note, nst = "⚠ "+st.Err.Error(), stAccent
+		case st.WillCreate:
+			note, nst = "+ will be created", stWarn
+		}
+		// The note says whether this path can be used, so it keeps its room:
+		// a long path is shown from the end, which is the part being typed.
+		noteX := w - len([]rune(note)) - 2
+		x = a.text(x, y, w, stBase.Underline(true), elideLeft(a.editBuf, noteX-x-2))
+		a.screen.SetContent(x, y, '▏', nil, stAccent)
+		a.screen.ShowCursor(x, y)
+		a.text(noteX, y, w, nst, note)
+		return
 	}
+	a.screen.HideCursor()
+
+	st := core.CheckOutput(a.plan.Output)
+	pst := stBase
+	if !st.OK() {
+		pst = stAccent
+	}
+	note, nst := "o  change folder", stDim
+	switch {
+	case st.Err != nil:
+		note, nst = "⚠ "+st.Err.Error()+" — press o", stAccent
+	case st.WillCreate:
+		note, nst = "+ will be created · o change", stWarn
+	}
+	noteX := w - len([]rune(note)) - 2
+	a.text(x, y, w, pst, elideLeft(a.plan.Output, noteX-x-2))
+	a.text(noteX, y, w, nst, note)
 }
 
 // ── converting ───────────────────────────────────────────────────────────────
@@ -379,13 +485,23 @@ func max(a, b int) int {
 
 func (a *App) drawDone(w, h int) {
 	res := a.result
-	m := moodDone
-	head := "finished"
-	if a.convErr != nil || (res != nil && len(res.Skipped) > 0) {
-		m, head = moodWarning, "finished with warnings"
+
+	// The heading states the outcome rather than the fact that the run ended:
+	// "DONE" over a run that wrote nothing is the one thing the screen must
+	// never say.
+	outcome := core.OutcomeNothing
+	if res != nil {
+		outcome = res.Outcome()
 	}
-	a.tag(1, 4, w, colJade, "DONE")
-	a.text(8, 4, w, stBase, head)
+	m, tagText, tagColour, head := moodDone, "DONE", colJade, "everything converted"
+	switch outcome {
+	case core.OutcomePartial:
+		m, tagText, tagColour, head = moodWarning, "PARTLY DONE", colAmber, "some volumes were left out"
+	case core.OutcomeNothing:
+		m, tagText, tagColour, head = moodWarning, "NOTHING WRITTEN", colVermilion, "no PDF was produced"
+	}
+	a.tag(1, 4, w, tagColour, tagText)
+	a.text(len(tagText)+5, 4, w, stBase, head)
 	a.hline(5, w)
 
 	sprite := m.sprite(a.frame)
@@ -412,33 +528,80 @@ func (a *App) drawDone(w, h int) {
 			a.text(x0, y, w, stOK, "◉")
 			stat := fmt.Sprintf("%d pages  %s", v.Pages, humanBytes(v.OutputBytes))
 			nameRoom := w - x0 - len(stat) - 6
-			a.text(x0+2, y, w, stBase, trim(v.Name+".pdf", nameRoom))
+			a.text(x0+2, y, w, stBase, trim(filepath.Base(v.Path), nameRoom))
 			a.text(w-len(stat)-2, y, w, stDim, stat)
 			y++
 		}
-	} else if a.convErr != nil {
+	} else if a.convErr != nil && res == nil {
 		a.text(x0, y, w, stWarn, a.convErr.Error())
 		y += 2
 	}
 
-	if res != nil && len(res.Skipped) > 0 {
+	y = a.drawLeftOut(x0, y, w, h, res)
+
+	hints := []string{"o open folder", "n convert again", "q quit"}
+	if res != nil && len(res.Conflicts()) > 0 {
+		// The answer to a conflict lives on the plan screen, so point at it
+		// rather than at a flag that cannot be typed here.
+		hints = []string{"n back to the plan — ⏎ there offers replace or keep both", "o open folder", "q quit"}
+	}
+	a.keybar(h-1, w, hints)
+}
+
+// drawLeftOut reports what did not make it, keeping volumes and pages apart.
+// Counting a missing volume among skipped pages once made a missing book read
+// as a cosmetic warning.
+func (a *App) drawLeftOut(x0, y, w, h int, res *core.Result) int {
+	if res == nil {
+		return y
+	}
+	type group struct {
+		items []core.Skipped
+		label string
+		noun  string
+	}
+	groups := []group{
+		{res.Conflicts(), "already in the output folder", "volume"},
+		{res.Failures(), "could not be converted", "volume"},
+		{res.SkippedPages(), "unreadable", "page"},
+	}
+	for _, g := range groups {
+		if len(g.items) == 0 || y >= h-3 {
+			continue
+		}
 		y++
-		a.text(x0, y, w, stWarn, fmt.Sprintf("⚠ %d page(s) skipped", len(res.Skipped)))
+		a.text(x0, y, w, stWarn, fmt.Sprintf("⚠ %s %s", plural(len(g.items), g.noun), g.label))
 		y++
-		for i, s := range res.Skipped {
+		for i, sk := range g.items {
 			if i >= 3 || y >= h-3 {
+				if i == 3 {
+					a.text(x0+2, y, w, stFaint, fmt.Sprintf("… and %d more", len(g.items)-3))
+					y++
+				}
 				break
 			}
-			line := s.Volume
-			if s.Page != "" {
-				line += " · " + s.Page
+			line := sk.Volume
+			if sk.Page != "" {
+				line += " · " + sk.Page
 			}
-			a.text(x0+2, y, w, stDim, trim(line+" — "+s.Reason, w-x0-4))
+			if sk.Kind != core.SkipExists {
+				line += " — " + sk.Reason
+			}
+			a.text(x0+2, y, w, stDim, trim(line, w-x0-4))
 			y++
 		}
 	}
+	return y
+}
 
-	a.keybar(h-1, w, []string{"o open folder", "n new conversion", "q quit"})
+// elideLeft keeps the end of a string, which for a path being typed is where
+// the attention is.
+func elideLeft(s string, n int) string {
+	r := []rune(s)
+	if n < 4 || len(r) <= n {
+		return s
+	}
+	return "…" + string(r[len(r)-n+1:])
 }
 
 func trim(s string, n int) string {

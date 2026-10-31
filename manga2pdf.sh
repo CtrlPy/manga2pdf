@@ -31,4 +31,6 @@ else
   exit 1
 fi
 
-exec "$BIN" "$SRC_DIR"
+# --names plain keeps the original file names (Vol01.pdf, not Vol01_original.pdf),
+# so scripts built around this wrapper keep finding their output.
+exec "$BIN" --names plain "$SRC_DIR"
