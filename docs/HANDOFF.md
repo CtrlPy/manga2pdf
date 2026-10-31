@@ -259,7 +259,12 @@ Render performance: 35–58 ms per render for JPEG, 180–340 ms for a 16-bit gr
 
 **Verified locally:** Konsole 26.08.1 answers the kitty graphics query `OK` **and** DA1 sixel (handshake only — rendering not tested). GNOME Terminal / VTE 0.84.1: neither kitty nor sixel, zero `TIOCGWINSZ` pixels, `CSI 14t` works.
 
-**NOT verified — no such software on this machine:** kitty, WezTerm, Ghostty, foot, Alacritty, iTerm2, Apple Terminal, Windows Terminal. **macOS entirely untested.** Kitty-through-tmux-passthrough untested. Whether any protocol actually *renders* (as opposed to the correct bytes reaching the tty) is untested.
+**NOT verified — no such software on this machine:** kitty, WezTerm, Ghostty, foot, Alacritty, iTerm2, Apple Terminal, Windows Terminal. **macOS entirely untested.** Kitty-through-tmux-passthrough untested.
+
+> **Superseded 2026-10-31 (§14.3):** "whether any protocol actually renders" is
+> no longer untested. Kitty graphics and sixel were both driven to a real
+> Konsole 26.08.1 and screenshotted, as raw escapes and through the finished
+> preview screen. iTerm2 remains untested for want of the software.
 
 ### 5.7 Cross-platform distribution
 
@@ -826,3 +831,90 @@ Known and deliberate:
 - Unreadable is a structural test — a zero-byte file — not a decode. Scanning
   reads directory metadata only; opening every page to find out whether it
   decodes would cost as much as converting.
+
+### 14.3 B3 — the three-tier page preview
+
+`p` on the plan screen opens one page as large as the terminal can show it,
+drawn with the best of four renderers the terminal turns out to support. The
+point of the screen is judging readability — a profile's SSIM target says a
+page is close to its source, and this says whether the lettering can still be
+read — so the page is shown as it is. No contrast stretching, no sharpening: a
+preview that flatters the page answers the wrong question.
+
+**`internal/tui/termimg` is the whole of it**, and it depends on nothing from
+the interface, so the probe and the renderers are testable without a terminal
+and reusable by a third front end.
+
+#### What was verified, and how
+
+The research in §5.6 ended with "whether any protocol actually *renders* is
+untested". It is no longer.
+
+| | how | result |
+|---|---|---|
+| the probe | run in a real tty and inside tmux | matches §5.6 exactly: tmux answers XTVERSION as itself, reports its own sixel build, and leaves `client_termtype` empty when detached — so the policy chooses cells |
+| kitty graphics | driven to Konsole 26.08.1, screenshotted | renders, sharp, full colour |
+| sixel | same | renders; 64 greys, no banding, screentone intact |
+| cells | reconstructed back into a PNG at a terminal's cell size | panel layout and bubbles clear at 100 columns; dialogue readable at 3× zoom |
+| the preview screen | the whole interface driven in Konsole by `TestLiveHere` | the page sits inside the frame, `t` cycles renderers, the old image is removed with no ghost, a resize removes it and redraws |
+
+Three harnesses exist for this and are skipped unless asked for: `TestProbeHere`
+(what is this terminal), `TestShowHere` (draw a page here), `TestContactSheet`
+(draw a page back into a PNG), and `TestLiveHere` in `internal/tui` (run the
+whole interface on this terminal, pressing a given list of keys).
+
+#### Decisions
+
+**kitty is encoded here rather than by `rasterm`.** Without `q=2` the terminal
+answers every transmission with `ESC _ G i=… ; OK ESC \`, and that answer
+arrives on the tty *as input*. In a full-screen interface tcell is reading the
+tty and would make what sense it could of it — so an image appearing would
+press keys. Verified in Konsole: the reply is there without the flag and gone
+with it. `rasterm`'s API fixes the control fields, so the forty lines are
+written out.
+
+**`rasterm` v1.1.2 is kept for sixel and iTerm2.** Still the latest release;
+MIT; it adds exactly one module and no new transitive ones (`golang.org/x/term`
+was already there through tcell). Its sixel encoder is the part worth not
+writing. Its own capability checks are not used — they read environment
+variables only, and say so in their comments.
+
+**The cells tier draws quadrants, not half blocks.** Block Elements have been
+in Unicode since 1.0, so quadrants are exactly as safe as half blocks and
+measurably closer to the page (rms 0.1776 against 0.1959 on a real page at
+100 columns). Sextants are closer again (0.1623) but come from Unicode 13, and
+a page drawn in tofu is worse than a slightly coarser one; they wait for the
+font-coverage detection in C3.
+
+**A grey page gets the whole sixel table as greys.** Sixel is paletted, and a
+manga page has no colour to spend the table on; 64 greys is below what a scan's
+own noise shows and a quarter the bytes of a full table. Only a page with real
+colour in it pays for a colour cube, and that one is dithered.
+
+**The probe runs before the screen starts.** Two readers on one tty means the
+replies go to whichever wins, so it is asked while the program still owns the
+terminal — a fifth of a second at worst, once. On a resize the cell size is
+re-read from `TIOCGWINSZ` through tcell's own tty rather than re-queried, for
+the same reason. Skipping that re-read is the classic bug where the image
+creeps out of its pane.
+
+**Placement.** The image is written straight to the tty *after* tcell has
+painted, into a region locked with `LockRegion` so tcell leaves it alone from
+then on. kitty is told to delete its image by id; sixel and iTerm2 have no such
+command, so the cells they covered are repainted instead.
+
+Cost: the binary grew 104 KB, about one per cent.
+
+Known and deliberate:
+
+- **Under tmux the pixel protocols are not used**, even with
+  `allow-passthrough` on, because tmux does not redraw or scroll them
+  correctly. Sixel is the exception and only when the tmux server was built
+  with it *and* tmux's own probe of the outer terminal reports it. Cycling by
+  hand does not offer kitty or iTerm2 in there: a switch that produces garbage
+  is not a choice.
+- **iTerm2 is still unverified** — there is no such software on this machine,
+  on either platform.
+- **Reading a page out of an archive opens the archive for that page.**
+  Converting does not; it reads a whole volume in order. A preview reads
+  whatever the reader is looking at, one page at a time and at human speed.
