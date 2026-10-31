@@ -129,8 +129,16 @@ func (a *App) drawPlan(w, h int) {
 	}
 
 	a.tag(1, 4, w, colVermilion, "SOURCE")
+	// What was found, not what was chosen: the footer under the volumes says
+	// what will be produced, and a row that changed as volumes were ticked
+	// would leave nothing describing the source at all.
+	pages, bytes := 0, int64(0)
+	for _, v := range a.plan.Volumes {
+		pages += len(v.Pages)
+		bytes += v.Bytes()
+	}
 	meta := fmt.Sprintf("%s · %d pages · %s",
-		plural(len(a.plan.Volumes), "volume"), a.plan.Pages(), humanBytes(a.plan.Bytes()))
+		plural(len(a.plan.Volumes), "volume"), pages, humanBytes(bytes))
 	metaX := w - cols(meta) - 2
 	a.text(10, 4, w, stBase, fitLeft(a.plan.Source, metaX-12))
 	a.text(metaX, 4, w, stDim, meta)
@@ -229,14 +237,23 @@ func (a *App) drawVolumes(l layout, names []string) {
 		room := l.left - 4 - cols(count) - 3
 		a.text(4, y, l.left, st, fit(v.Name, room))
 
-		if a.outputExists(v) {
+		// One column for a mark, and two things that could claim it. A page
+		// that will be lost outranks a file that will be asked about: the
+		// second is a question, the first is a loss.
+		mark, est := "", stWarn
+		switch {
+		case len(v.Unreadable()) > 0:
+			mark = "⚠"
+		case a.outputExists(v):
 			// Already converted at this quality: say so here, so the question
 			// at the end is never a surprise.
-			est := stWarn
-			if i == a.volI {
-				est = stSelected
-			}
-			a.text(l.left-cols(count)-3, y, l.left, est, "•")
+			mark = "•"
+		}
+		if i == a.volI {
+			est = stSelected
+		}
+		if mark != "" {
+			a.text(l.left-cols(count)-3, y, l.left, est, mark)
 		}
 		cst := stDim
 		if i == a.volI {
@@ -246,9 +263,22 @@ func (a *App) drawVolumes(l layout, names []string) {
 		y++
 	}
 
+	// What was chosen, and what it comes to. Two lines rather than one: the
+	// count answers "did I tick the right ones" and the size answers "will
+	// this fit on the tablet", and they are different questions.
 	sel := len(a.plan.Selected())
 	a.text(2, l.bottom-2, l.left, stDim,
-		fmt.Sprintf("selected %d of %d", sel, len(a.plan.Volumes)))
+		fitRight(fmt.Sprintf("selected %d of %d", sel, len(a.plan.Volumes)), l.left-3))
+	// Both if they fit; the size alone if they do not. The page count is on
+	// every row above and in the source line, while the total size is
+	// nowhere else — and an elided "12 pages · …" says less than either.
+	x := a.text(2, l.bottom-1, l.left, stFaint, "output ")
+	room := l.left - x - 1
+	out := fmt.Sprintf("%d pages · %s", a.plan.Pages(), humanBytes(a.plan.Bytes()))
+	if cols(out) > room {
+		out = humanBytes(a.plan.Bytes())
+	}
+	a.text(x, l.bottom-1, l.left, stDim, fitRight(out, room))
 }
 
 // outputExists reports whether this volume's PDF is already in the output
@@ -268,7 +298,13 @@ func (a *App) drawPages(l layout) {
 	x0, top, w, bottom := l.left+2, l.top, l.w, l.bottom
 	vol := a.plan.Volumes[a.volI]
 	a.text(x0, top, w, stHeading, "PAGES")
-	x := a.text(x0+7, top, w, stDim, fmt.Sprintf("%d pages", len(vol.Pages)))
+	// What the volume is made of. The name is already on the left, lit up, so
+	// the room goes to the chapters instead of repeating it.
+	made := fmt.Sprintf("%d pages", len(vol.Pages))
+	if ch := vol.Chapters(); len(ch) > 0 {
+		made = chapterNote(vol) + " · " + made
+	}
+	x := a.text(x0+7, top, w, stDim, made)
 
 	// The file this volume would produce, spelled out: the name carries the
 	// quality, so it changes as the quality does.
@@ -320,23 +356,57 @@ func (a *App) drawPages(l layout) {
 			break
 		}
 		n := start + i
-		a.drawThumb(cx, cy, l.thumbW, l.thumbH, vol.Pages[n])
+		page := vol.Pages[n]
+		a.drawThumb(cx, cy, l.thumbW, l.thumbH, page)
 		nst := stDim
+		if page.Size == 0 {
+			nst = stWarn
+		}
 		if a.focus == 1 && n == a.pageI {
 			nst = stSelected
 		}
 		a.text(cx, cy+l.thumbH, w, nst, fmt.Sprintf("%d", n+1))
 	}
 
-	// What is left over, and how the preview would draw a page. A reader
-	// seeing a coarse preview otherwise cannot tell whether their terminal
-	// cannot do better or the program never asked.
+	// What is left over, on the left.
+	left := ""
 	if rest := len(vol.Pages) - start - shown; rest > 0 {
-		a.text(x0, bottom-1, w, stDim, fmt.Sprintf("… and %d more", rest))
+		left = fmt.Sprintf("… and %d more", rest)
+		a.text(x0, bottom-1, w, stDim, left)
 	}
-	how := "p  preview · " + rendererName(a.proto)
-	if nx := w - cols(how) - 2; nx > x0+16 {
-		a.text(nx, bottom-1, w, stDim, how)
+
+	// And on the right, the notes, most important first: each is placed from
+	// the edge inward and what no longer fits is dropped, so a page that will
+	// be lost is never the one that falls off. A reader seeing a coarse
+	// preview otherwise cannot tell whether their terminal cannot do better
+	// or the program never asked.
+	notes := []struct {
+		text string
+		st   tcell.Style
+	}{}
+	if bad := vol.Unreadable(); len(bad) > 0 {
+		what := plural(len(bad), "page")
+		if len(bad) == 1 {
+			what = fitLeft(bad[0].Rel, 20)
+		}
+		notes = append(notes, struct {
+			text string
+			st   tcell.Style
+		}{"⚠ " + what + " unreadable — will be skipped", stWarn})
+	}
+	notes = append(notes, struct {
+		text string
+		st   tcell.Style
+	}{"p  preview · " + rendererName(a.proto), stDim})
+
+	right := w - 2
+	for _, n := range notes {
+		x := right - cols(n.text)
+		if x < x0+cols(left)+2 {
+			break
+		}
+		a.text(x, bottom-1, right, n.st, n.text)
+		right = x - 2
 	}
 }
 
