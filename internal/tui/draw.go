@@ -10,12 +10,7 @@ import (
 
 	"github.com/CtrlPy/manga2pdf/internal/core"
 	"github.com/gdamore/tcell/v2"
-)
-
-const (
-	leftPaneWidth = 30
-	thumbW        = 10
-	thumbH        = 7
+	"github.com/mattn/go-runewidth"
 )
 
 // drawMu serialises a repaint against anything else inspecting the screen.
@@ -63,8 +58,12 @@ func (a *App) drawHeader(w int) {
 		a.text(1, i, w, stAccent, row)
 	}
 	a.text(9, 1, w, stBase.Bold(true), "manga2pdf")
-	a.text(20, 1, w, stDim, "·  convert manga for tablets and e-readers")
-	a.text(w-len(version)-2, 1, w, stDim, version)
+	// The tagline yields to the version, which is the one thing here a user
+	// may need to read back to someone.
+	versionX := w - cols(version) - 2
+	a.text(20, 1, versionX-2, stDim,
+		fitRight("·  convert manga for tablets and e-readers", versionX-22))
+	a.text(versionX, 1, w, stDim, version)
 	a.hline(3, w)
 }
 
@@ -92,11 +91,15 @@ func (a *App) vline(x, y0, y1 int) {
 // text draws s at (x,y), clipped to maxX, and returns the next free column.
 func (a *App) text(x, y, maxX int, st tcell.Style, s string) int {
 	for _, r := range s {
-		if x >= maxX {
+		cw := runewidth.RuneWidth(r)
+		if cw < 1 {
+			cw = 1
+		}
+		if x+cw > maxX {
 			break
 		}
 		a.screen.SetContent(x, y, r, nil, st)
-		x++
+		x += cw
 	}
 	return x
 }
@@ -111,7 +114,7 @@ func (a *App) tag(x, y, maxX int, c tcell.Color, label string) int {
 
 func (a *App) drawBrowse(w, h int) {
 	a.tag(1, 4, w, colVermilion, "OPEN")
-	a.text(9, 4, w, stBase, a.cwd)
+	a.text(9, 4, w, stBase, fitLeft(a.cwd, w-11))
 	a.hline(5, w)
 
 	top := 6
@@ -136,7 +139,7 @@ func (a *App) drawBrowse(w, h int) {
 			}
 		}
 		a.text(2, y, w, gst, glyph)
-		a.text(4, y, w-2, st, e.name)
+		a.text(4, y, w-2, st, fitRight(e.name, w-7))
 	}
 	if a.err != "" {
 		a.text(2, h-2, w, stWarn, "⚠ "+a.err)
@@ -156,19 +159,28 @@ func (a *App) drawPlan(w, h int) {
 	a.tag(1, 4, w, colVermilion, "SOURCE")
 	meta := fmt.Sprintf("%s · %d pages · %s",
 		plural(len(a.plan.Volumes), "volume"), a.plan.Pages(), humanBytes(a.plan.Bytes()))
-	metaX := w - len([]rune(meta)) - 2
-	a.text(10, 4, w, stBase, elideLeft(a.plan.Source, metaX-12))
+	metaX := w - cols(meta) - 2
+	a.text(10, 4, w, stBase, fitLeft(a.plan.Source, metaX-12))
 	a.text(metaX, 4, w, stDim, meta)
 	a.hline(5, w)
 
-	top, bottom := 6, h-5
-	a.vline(leftPaneWidth, top, bottom)
-	a.drawVolumes(top, bottom)
-	a.drawPages(leftPaneWidth+2, top, w, bottom)
+	names := make([]string, len(a.plan.Volumes))
+	maxCount := 0
+	for i, v := range a.plan.Volumes {
+		names[i] = v.Name
+		if len(v.Pages) > maxCount {
+			maxCount = len(v.Pages)
+		}
+	}
+	l := planLayout(w, h, names, maxCount)
 
-	a.hline(bottom, w)
-	a.drawQuality(bottom+1, w)
-	a.drawOutput(bottom+2, w)
+	a.vline(l.left, l.top, l.bottom)
+	a.drawVolumes(l, names)
+	a.drawPages(l)
+
+	a.hline(l.bottom, w)
+	a.drawQuality(l.bottom+1, w)
+	a.drawOutput(l.bottom+2, w)
 
 	switch {
 	case a.conflicts != nil:
@@ -205,17 +217,30 @@ func (a *App) drawConflictAsk(y, w int) {
 	a.text(x+1, y, w, stDim, "cancel")
 }
 
-func (a *App) drawVolumes(top, bottom int) {
-	a.text(2, top, leftPaneWidth, stHeading, "VOLUMES")
-	y := top + 2
-	for i, v := range a.plan.Volumes {
-		if y >= bottom {
+func (a *App) drawVolumes(l layout, names []string) {
+	a.text(2, l.top, l.left, stHeading, "VOLUMES")
+
+	// What is left for the name once the mark, the dot and the page count
+	// have taken their columns.
+	fit := nameFitter(names)
+	rows := l.bottom - l.top - 3
+
+	// Keep the cursor on screen in a list longer than the pane.
+	start := 0
+	if rows > 0 && a.volI >= rows {
+		start = a.volI - rows + 1
+	}
+
+	y := l.top + 2
+	for i := start; i < len(a.plan.Volumes); i++ {
+		if y >= l.bottom-2 {
 			break
 		}
+		v := a.plan.Volumes[i]
 		st := stBase
 		if i == a.volI {
 			st = stSelected
-			for x := 0; x < leftPaneWidth; x++ {
+			for x := 0; x < l.left; x++ {
 				a.screen.SetContent(x, y, ' ', nil, st)
 			}
 		}
@@ -226,13 +251,12 @@ func (a *App) drawVolumes(top, bottom int) {
 		if i == a.volI {
 			mst = stSelected
 		}
-		a.text(2, y, leftPaneWidth, mst, mark)
-		name := v.Name
-		if len(name) > leftPaneWidth-12 {
-			name = name[:leftPaneWidth-13] + "…"
-		}
-		a.text(4, y, leftPaneWidth, st, name)
+		a.text(2, y, l.left, mst, mark)
+
 		count := fmt.Sprintf("%d", len(v.Pages))
+		room := l.left - 4 - cols(count) - 3
+		a.text(4, y, l.left, st, fit(v.Name, room))
+
 		if a.outputExists(v) {
 			// Already converted at this quality: say so here, so the question
 			// at the end is never a surprise.
@@ -240,18 +264,18 @@ func (a *App) drawVolumes(top, bottom int) {
 			if i == a.volI {
 				est = stSelected
 			}
-			a.text(leftPaneWidth-len(count)-3, y, leftPaneWidth, est, "•")
+			a.text(l.left-cols(count)-3, y, l.left, est, "•")
 		}
 		cst := stDim
 		if i == a.volI {
 			cst = stSelected
 		}
-		a.text(leftPaneWidth-len(count)-1, y, leftPaneWidth, cst, count)
+		a.text(l.left-cols(count)-1, y, l.left, cst, count)
 		y++
 	}
 
 	sel := len(a.plan.Selected())
-	a.text(2, bottom-2, leftPaneWidth, stDim,
+	a.text(2, l.bottom-2, l.left, stDim,
 		fmt.Sprintf("selected %d of %d", sel, len(a.plan.Volumes)))
 }
 
@@ -265,10 +289,11 @@ func (a *App) outputExists(v core.Volume) bool {
 	return err == nil
 }
 
-func (a *App) drawPages(x0, top, w, bottom int) {
+func (a *App) drawPages(l layout) {
 	if a.volI >= len(a.plan.Volumes) {
 		return
 	}
+	x0, top, w, bottom := l.left+2, l.top, l.w, l.bottom
 	vol := a.plan.Volumes[a.volI]
 	a.text(x0, top, w, stHeading, "PAGES")
 	x := a.text(x0+7, top, w, stDim, fmt.Sprintf("%d pages", len(vol.Pages)))
@@ -283,52 +308,57 @@ func (a *App) drawPages(x0, top, w, bottom int) {
 	case a.outputExists(vol):
 		st = stWarn
 	}
-	x = a.text(x, top, w, st, core.OutputName(vol.Name, a.profile, a.plan.Names))
+	// The note after the file name explains why a volume is not ticked, so it
+	// gets its columns first and the name takes what is left.
+	note := ""
 	switch {
 	case vol.Shallow && !vol.Selected:
 		// Why this one is not ticked: it is whatever was lying loose in the
 		// source folder, which is rarely the manga.
-		a.text(x+2, top, w, stDim, "loose files in the source folder")
+		note = "loose files in the source folder"
 	case !vol.Selected:
-		a.text(x+2, top, w, stDim, "not selected")
+		note = "not selected"
 	case a.outputExists(vol):
-		a.text(x+2, top, w, stDim, "already there")
+		note = "already there"
+	}
+	room := w - x - 2
+	if note != "" {
+		room -= cols(note) + 2
+	}
+	x = a.text(x, top, w, st,
+		fitLeft(core.OutputName(vol.Name, a.profile, a.plan.Names), room))
+	if note != "" {
+		a.text(x+2, top, w, stDim, note)
 	}
 
-	cols := (w - x0) / (thumbW + 2)
-	if cols < 1 {
-		return
+	gc, gr := l.gridCols(), l.gridRows()
+	for i := 0; i < gc*gr && i < len(vol.Pages); i++ {
+		cx := x0 + (i%gc)*(l.thumbW+2)
+		cy := top + 2 + (i/gc)*(l.thumbH+1)
+		if cy+l.thumbH >= bottom {
+			break
+		}
+		a.drawThumb(cx, cy, l.thumbW, l.thumbH, vol.Pages[i])
+		a.text(cx, cy+l.thumbH, w, stDim, fmt.Sprintf("%d", i+1))
 	}
-	rows := (bottom - top - 2) / (thumbH + 1)
-	if rows < 1 {
-		return
-	}
-
-	for i := 0; i < cols*rows && i < len(vol.Pages); i++ {
-		cx := x0 + (i%cols)*(thumbW+2)
-		cy := top + 2 + (i/cols)*(thumbH+1)
-		a.drawThumb(cx, cy, vol.Pages[i])
-		label := fmt.Sprintf("%d", i+1)
-		a.text(cx, cy+thumbH, w, stDim, label)
-	}
-	if len(vol.Pages) > cols*rows {
+	if shown := gc * gr; len(vol.Pages) > shown {
 		a.text(x0, bottom-1, w, stDim,
-			fmt.Sprintf("… and %d more", len(vol.Pages)-cols*rows))
+			fmt.Sprintf("… and %d more", len(vol.Pages)-shown))
 	}
 }
 
-func (a *App) drawThumb(x, y int, p core.Page) {
-	cells, ready := a.thumbs.get(p, thumbW, thumbH)
+func (a *App) drawThumb(x, y, tw, th int, p core.Page) {
+	cells, ready := a.thumbs.get(p, tw, th)
 	if !ready {
-		for j := 0; j < thumbH; j++ {
-			for i := 0; i < thumbW; i++ {
+		for j := 0; j < th; j++ {
+			for i := 0; i < tw; i++ {
 				a.screen.SetContent(x+i, y+j, '░', nil, stFaint)
 			}
 		}
 		return
 	}
-	for j := 0; j < thumbH && j < len(cells); j++ {
-		for i := 0; i < thumbW && i < len(cells[j]); i++ {
+	for j := 0; j < th && j < len(cells); j++ {
+		for i := 0; i < tw && i < len(cells[j]); i++ {
 			c := cells[j][i]
 			st := tcell.StyleDefault.
 				Foreground(tcell.NewRGBColor(int32(c.top[0]), int32(c.top[1]), int32(c.top[2]))).
@@ -352,7 +382,7 @@ func (a *App) drawQuality(y, w int) {
 	}
 	hint := "palette pages thinned · photos re-encoded · never larger than the original"
 	if len(hint)+x+2 < w {
-		a.text(w-len(hint)-2, y, w, stDim, hint)
+		a.text(w-cols(hint)-2, y, w, stDim, hint)
 	}
 }
 
@@ -374,7 +404,7 @@ func (a *App) drawOutput(y, w int) {
 		// The note says whether this path can be used, so it keeps its room:
 		// a long path is shown from the end, which is the part being typed.
 		noteX := w - len([]rune(note)) - 2
-		x = a.text(x, y, w, stBase.Underline(true), elideLeft(a.editBuf, noteX-x-2))
+		x = a.text(x, y, w, stBase.Underline(true), fitLeft(a.editBuf, noteX-x-2))
 		a.screen.SetContent(x, y, '▏', nil, stAccent)
 		a.screen.ShowCursor(x, y)
 		a.text(noteX, y, w, nst, note)
@@ -395,7 +425,7 @@ func (a *App) drawOutput(y, w int) {
 		note, nst = "+ will be created · o change", stWarn
 	}
 	noteX := w - len([]rune(note)) - 2
-	a.text(x, y, w, pst, elideLeft(a.plan.Output, noteX-x-2))
+	a.text(x, y, w, pst, fitLeft(a.plan.Output, noteX-x-2))
 	a.text(noteX, y, w, nst, note)
 }
 
@@ -501,7 +531,7 @@ func (a *App) drawDone(w, h int) {
 		m, tagText, tagColour, head = moodWarning, "NOTHING WRITTEN", colVermilion, "no PDF was produced"
 	}
 	a.tag(1, 4, w, tagColour, tagText)
-	a.text(len(tagText)+5, 4, w, stBase, head)
+	a.text(cols(tagText)+5, 4, w, stBase, head)
 	a.hline(5, w)
 
 	sprite := m.sprite(a.frame)
@@ -527,9 +557,9 @@ func (a *App) drawDone(w, h int) {
 			}
 			a.text(x0, y, w, stOK, "◉")
 			stat := fmt.Sprintf("%d pages  %s", v.Pages, humanBytes(v.OutputBytes))
-			nameRoom := w - x0 - len(stat) - 6
-			a.text(x0+2, y, w, stBase, trim(filepath.Base(v.Path), nameRoom))
-			a.text(w-len(stat)-2, y, w, stDim, stat)
+			nameRoom := w - x0 - cols(stat) - 6
+			a.text(x0+2, y, w, stBase, fitRight(filepath.Base(v.Path), nameRoom))
+			a.text(w-cols(stat)-2, y, w, stDim, stat)
 			y++
 		}
 	} else if a.convErr != nil && res == nil {
@@ -587,37 +617,31 @@ func (a *App) drawLeftOut(x0, y, w, h int, res *core.Result) int {
 			if sk.Kind != core.SkipExists {
 				line += " — " + sk.Reason
 			}
-			a.text(x0+2, y, w, stDim, trim(line, w-x0-4))
+			a.text(x0+2, y, w, stDim, fitRight(line, w-x0-4))
 			y++
 		}
 	}
 	return y
 }
 
-// elideLeft keeps the end of a string, which for a path being typed is where
-// the attention is.
-func elideLeft(s string, n int) string {
-	r := []rune(s)
-	if n < 4 || len(r) <= n {
-		return s
-	}
-	return "…" + string(r[len(r)-n+1:])
-}
-
-func trim(s string, n int) string {
-	if n < 4 || len(s) <= n {
-		return s
-	}
-	return s[:n-1] + "…"
-}
-
-// ── keybar ───────────────────────────────────────────────────────────────────
-
+// keybar draws the key hints, dropping what will not fit. The last hint is
+// always the way out, so it keeps its columns and the middle gives way first:
+// a user who cannot see how to quit is stuck, one who cannot see a shortcut
+// is only slower.
 func (a *App) keybar(y, w int, items []string) {
 	a.hline(y-1, w)
 	x := 2
+	last := ""
+	if len(items) > 1 {
+		last = items[len(items)-1]
+		items = items[:len(items)-1]
+	}
+	reserve := 0
+	if last != "" {
+		reserve = cols(last) + 3
+	}
 	for _, it := range items {
-		if x+len(it)+3 > w {
+		if x+cols(it)+3+reserve > w {
 			break
 		}
 		parts := strings.SplitN(it, " ", 2)
@@ -626,6 +650,17 @@ func (a *App) keybar(y, w int, items []string) {
 			x = a.text(x+1, y, w, stDim, parts[1])
 		}
 		x += 3
+	}
+	if last != "" {
+		parts := strings.SplitN(last, " ", 2)
+		lx := w - reserve
+		if lx < x {
+			lx = x
+		}
+		lx = a.text(lx, y, w, stBase, parts[0])
+		if len(parts) > 1 {
+			a.text(lx+1, y, w, stDim, parts[1])
+		}
 	}
 }
 

@@ -5,6 +5,7 @@ go 1.26.0
 require (
 	github.com/gdamore/tcell/v2 v2.13.10
 	github.com/gen2brain/jpegli v0.4.2
+	github.com/mattn/go-runewidth v0.0.31
 	github.com/pdfcpu/pdfcpu v0.16.4
 	golang.org/x/image v0.47.0
 )
@@ -14,7 +15,6 @@ require (
 	github.com/gdamore/encoding v1.0.1 // indirect
 	github.com/hhrutter/tiff v1.0.7 // indirect
 	github.com/lucasb-eyer/go-colorful v1.4.1 // indirect
-	github.com/mattn/go-runewidth v0.0.31 // indirect
 	github.com/rivo/uniseg v0.4.7 // indirect
 	github.com/tetratelabs/wazero v1.12.0 // indirect
 	github.com/xdg-go/stringprep v1.0.4 // indirect
