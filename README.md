@@ -124,4 +124,5 @@ make release   # binaries for linux and macOS, amd64 and arm64
 ```
 
 Design notes, research results and known limitations are in
-[docs/HANDOFF.md](docs/HANDOFF.md).
+[docs/HANDOFF.md](docs/HANDOFF.md). Working rules for AI agents on this
+project are in [AGENTS.md](AGENTS.md).

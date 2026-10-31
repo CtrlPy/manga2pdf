@@ -1,10 +1,17 @@
-# manga2pdf — Engineering Handoff
+# manga2pdf — Engineering Record
 
 **Last updated:** 2026-10-31
-**Workflow stage:** Stage 2 approved; Stages 3-5 delivered. The Go rewrite is
-implemented, tested and building for four targets.
+**Workflow stage:** Stages 2–5 delivered; first acceptance cycle closed. The Go
+rewrite is implemented, tested and building for four targets.
 
-See §11 for what shipped, what was measured, and what is still open.
+This is the technical documentation that travels with the code: approved
+decisions, the research behind them, what was measured, and what is known to be
+wrong. **It is not the session handoff** — the current state of work, open
+problems and next tasks live in the owner's Obsidian vault. The rules every
+session works under are in [`AGENTS.md`](../AGENTS.md).
+
+See §11 for what shipped and what was measured, §12 for the first acceptance
+cycle.
 
 ---
 
@@ -293,42 +300,54 @@ The CLI binary needs no system libraries at all (fully static). **A TUI binary w
 
 ## 7. Open questions — require owner approval
 
-1. **TUI framework.** Approve raw `tcell/v2`? Or evaluate `vaxis` first (native kitty+sixel, not evaluated in this spike)?
-2. **AVIF in MVP?** It works CGO-free but adds ~9 MB to every binary. Manga is rarely AVIF.
-3. **Preview pane width.** The ~100-column readability threshold affects the approved two-pane layout. Options: make the preview pane expandable to near-full width on demand, accept "recognisable but not readable" at default width, or target a wider default.
-4. **MediaBox DPI default** — 72 (pdfcpu) or 96 (img2pdf-compatible)?
-5. **MVP scope freeze** — the 10 scenarios in §1 as-is, or trimmed for a first release?
-6. **macOS** — build-only (honest, shippable) or block until someone verifies execution?
-7. **`.gitignore`** — created this session, **not committed**. Also: commit the preserved spike sources in `docs/_spikes/`?
+**Still open:**
+
+1. **AVIF in the MVP?** It works CGO-free via `gen2brain/avif` but adds ~9 MB
+   to every binary. Manga is rarely AVIF. Not implemented.
+2. **MediaBox DPI.** The output uses pdfcpu's default (72). The owner's
+   reference PDFs use img2pdf's 96 DPI convention, which changes the page box
+   but not the pixels. Nobody has reported a problem on the iPad, so this is
+   recorded rather than changed.
+3. **macOS verification.** The binaries build and are genuine Mach-O; no Mac
+   has run one. Shipping them as build-only is honest but unproven.
+
+**Answered since this list was written:**
+
+| Question | Answer |
+|---|---|
+| TUI framework | raw `tcell/v2` — owner-approved |
+| Preview pane width | compact preview only; no full-width reading mode — owner-approved |
+| MVP scope freeze | Stage 2 approved as specified |
+| `.gitignore`, preserved spikes | committed |
 
 ---
 
 ## 8. Next steps
 
-1. Owner reviews this handoff and the consolidated findings; approves or amends the open questions in §7.
-2. **Approval Gate 2** — the final Stage 2 technical specification is approved.
-3. Stage 3 — baseline protection and test contracts: keep the 9 bash tests green, add Go unit tests for scan/sort/name-dedup/conversion/error-isolation, and tests for the agreed CLI behaviour changes (D1–D3, D5).
-4. Stage 4 — autonomous implementation of Core → CLI → TUI.
-5. Stage 5 — verification and final handoff.
+Stages 2–5 are delivered and the first acceptance cycle is closed, so the plan
+this section once held is history. What remains is in §11 (*Next*), §12
+(*Still open after this cycle*) and §7 (*Still open*).
 
-**Do not start Stage 3 before the owner approves.**
+The live task list — what is being worked on now and what comes after — is in
+the Obsidian handoff, not here.
 
 ---
 
 ## 9. Working agreement
 
-**Owner controls:** product requirements, fundamental architecture, technology stack, UX/UI design, public behaviour and compatibility, major scope changes.
+The permanent rules — role and autonomy, the workflow, what needs approval, the
+dependency rules, git conventions, how the owner's files are handled, and the
+language of communication — live in **[`AGENTS.md`](../AGENTS.md)** at the
+repository root. That file is the entry point for every session; this document
+is the engineering record behind it.
 
-**Engineer controls:** engineering execution, internal implementation, code quality, testing, refactoring, troubleshooting, work organisation, task decomposition, parallel execution.
+Two points worth repeating here because they shaped what is written below:
 
-**Rules in force:**
-- Work with maximum engineering autonomy inside the approved plan.
-- Subagents, parallel execution, isolated working directories and git worktrees are available and encouraged where they genuinely help. Brief them with explicit scope and tell them to report honestly, including failures.
-- **Measure, do not estimate.** Separate "verified here" from "documented" from "unverified". Never claim platform support that was not executed.
-- Never change tests merely to make them pass.
-- Fundamental changes (toolkit, architecture, functional requirements, approved design, incompatible CLI changes, core conversion logic, significant scope growth) require owner approval, presented with current state, problem, proposal, evidence, alternatives, trade-offs, impact and recommendation.
-- Do not create pull requests or push without separate approval. Commit only when asked.
-- Keep this handoff current so work can resume after a break or context loss.
+- **Measure, do not estimate.** Every number in §5 and §11 was produced by
+  running something. Where a claim is documented rather than verified, it says
+  so.
+- **Built is not running.** The macOS binaries in `dist/` have never been
+  executed, and nothing in this document claims otherwise.
 
 ---
 
