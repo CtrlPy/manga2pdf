@@ -1,8 +1,10 @@
 # manga2pdf — Engineering Handoff
 
-**Last updated:** 2026-10-30
-**Workflow stage:** Stage 2 (Architecture & Planning) — **awaiting owner approval of the final technical specification.**
-**Implementation has NOT started.** No product code has been written.
+**Last updated:** 2026-10-31
+**Workflow stage:** Stage 2 approved; Stages 3-5 delivered. The Go rewrite is
+implemented, tested and building for four targets.
+
+See §11 for what shipped, what was measured, and what is still open.
 
 ---
 
@@ -353,3 +355,86 @@ The CLI binary needs no system libraries at all (fully static). **A TUI binary w
 **Test data:** `Omoide Emanon/` — 174 MB, 77 real manga pages, kept in the working tree for development testing and excluded via `.gitignore`.
 
 **Lost with the session:** the scratchpad at `/tmp/claude-1000/<session-id>/scratchpad/` held build outputs, fixtures and raw measurement logs. Everything load-bearing has been copied into `docs/_spikes/`; the rest is reproducible from the commands in this document.
+
+
+---
+
+## 11. Implementation status (2026-10-31)
+
+Stage 2 was approved and Stages 3-5 were carried out on branch `feat/go-rewrite`.
+
+### What exists
+
+| package | role |
+|---|---|
+| `internal/core` | scan, plan, convert, compression profiles, SSIM gate. No UI dependencies. |
+| `internal/cli` | the command line |
+| `internal/tui` | the terminal interface (tcell) |
+| `cmd/manga2pdf` | one binary: a source argument converts, no argument opens the interface |
+| `manga2pdf.sh` | wrapper preserving the original invocation and exit codes |
+
+### Decisions taken during implementation
+
+- **Resampling keys off the short edge, not the long one.** Keying off the long
+  edge shrank an ordinary 1280x1830 page to 840 px wide — a third of the
+  horizontal resolution that carries lettering. Floor: 1000 px short edge.
+- **Profiles enforce their quality rather than assume it.** Every lossy
+  candidate is scored with SSIM against its source and rejected below the
+  profile's target. A quality number alone proves nothing: jpegli's scale is not
+  libjpeg's, and palette thinning has no quality number at all.
+- **Candidates climb a ladder, most aggressive first**, stopping at the first
+  that clears the bar, so each page is compressed as hard as it individually
+  tolerates.
+- **Which ladder runs depends on the source.** An already-quantised palette page
+  is larger as a JPEG at every quality setting, so that path is skipped for it.
+  Palette thinning is the only lever that helps such pages.
+- **Pages encode in parallel** over a bounded pool (4 workers — the bound is
+  really a memory bound). A 77-page volume went from 87 s to 17 s.
+- **`ErrNoImages` is a distinct sentinel** so the CLI can exit zero on a source
+  with nothing convertible, which is what the original did and what its test
+  suite asserts.
+
+### Measured on the real corpus (77 pages, 39.9 MB)
+
+| profile | output | vs the reference PDF | time | peak RSS |
+|---|---|---|---|---|
+| original | 41.6 MB | 104% | 5.6 s | 367 MB |
+| balanced | 38.1 MB | 95% | 17.1 s | 566 MB |
+| compact | 28.9 MB | 72% | 20.5 s | 726 MB |
+
+Legibility was checked by rendering the same Cyrillic dialogue page from each
+profile and comparing: balanced is indistinguishable from the source, compact is
+slightly bolder but sharp.
+
+### Tests
+
+- 30 Go tests across core and TUI, `-race` clean, `go vet` clean.
+- The original nine-test shell suite passes unchanged.
+- `TestProfiles_MeetTheirQualityTargetsOnRealManga` calibrates against the real
+  manga in the working tree and skips when it is absent.
+- The TUI is driven headless through tcell's simulation screen, and was also
+  driven end to end in a real terminal through tmux.
+
+### Known limitations
+
+- **Peak RSS is high** — 726 MB for a 40 MB volume on the compact profile.
+  pdfcpu holds the whole document in memory, and parallel encoding adds to it.
+  A much larger volume could be uncomfortable on a small machine.
+- **`original` is ~4% larger than img2pdf's output** on palette PNG sources
+  (41.6 vs 39.9 MB). pdfcpu's Flate is slightly less efficient there. Both are
+  lossless; only the container differs.
+- **ICC profiles are not yet restored.** pdfcpu drops them on import; the fix is
+  proven in `docs/_spikes/icc/iccfix.go` but is not wired into the pipeline.
+- **macOS binaries are built but never executed.** No Mac was available.
+- **Archive pages have no thumbnails** in the interface — they would need the
+  zip reopened per page.
+- The interface has the approved layout and the mascot, but not yet the full
+  animation set from the identity sheet.
+
+### Next
+
+1. Restore ICC profiles inline during conversion.
+2. Reduce peak memory — stream pages into the PDF instead of buffering a volume.
+3. Thumbnails for archive sources.
+4. Verify a macOS binary actually runs.
+5. The remaining animations and transitions from the identity sheet.
