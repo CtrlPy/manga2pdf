@@ -26,23 +26,32 @@ import (
 // result is only used if it is actually smaller — on already-optimised sources,
 // re-encoding frequently produces a *larger* page, and silently growing the
 // file would be the opposite of what the user asked for.
-func encodePage(raw []byte, prof Profile) ([]byte, error) {
+func encodePage(raw []byte, prof Profile) (encodedPage, error) {
 	// Decoding the header validates the page and gives us its size. A page
 	// that fails here is the corrupt-download case, and is skipped by name.
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
 	if err != nil {
-		return nil, fmt.Errorf("not a readable image: %w", err)
+		return encodedPage{}, fmt.Errorf("not a readable image: %w", err)
 	}
 	if cfg.Width <= 0 || cfg.Height <= 0 {
-		return nil, fmt.Errorf("image has no size (%dx%d)", cfg.Width, cfg.Height)
+		return encodedPage{}, fmt.Errorf("image has no size (%dx%d)", cfg.Width, cfg.Height)
 	}
+
+	// Geometry and colour management describe the page itself, so they are
+	// taken from the source and survive whatever the profile does to the
+	// pixels: a compressed page is the same page at a lower resolution, not a
+	// smaller one.
+	page := encodedPage{data: raw, icc: extractICC(raw)}
+	dpiX, dpiY := sourceDPI(raw)
+	page.widthPt, page.heightPt = pageBox(cfg.Width, cfg.Height, dpiX, dpiY)
+
 	if !prof.lossy() {
-		return raw, nil
+		return page, nil
 	}
 
 	img, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
-		return nil, fmt.Errorf("cannot decode image: %w", err)
+		return encodedPage{}, fmt.Errorf("cannot decode image: %w", err)
 	}
 
 	p := prof.params()
@@ -93,7 +102,8 @@ func encodePage(raw []byte, prof Profile) ([]byte, error) {
 				break
 			}
 		}
-		return best, nil
+		page.data = best
+		return page, nil
 	}
 
 	gray := toGrayIfMonochrome(resampled)
@@ -102,7 +112,8 @@ func encodePage(raw []byte, prof Profile) ([]byte, error) {
 			break // the most aggressive setting this page tolerates
 		}
 	}
-	return best, nil
+	page.data = best
+	return page, nil
 }
 
 func encodeJPEG(img image.Image, quality int) ([]byte, error) {

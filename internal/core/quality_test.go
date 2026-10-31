@@ -18,9 +18,18 @@ const (
 // realPages returns a handful of pages from the real manga kept in the working
 // tree for development. Synthetic fixtures cannot stand in for this: screentone
 // and small lettering are exactly where JPEG misbehaves.
-func realPages(t *testing.T) []string {
+func realVolume(t *testing.T) string {
 	t.Helper()
 	dir := filepath.Join("..", "..", "Omoide Emanon", "omoide_emanon_part1_[kumo]")
+	if _, err := os.Stat(dir); err != nil {
+		t.Skipf("real manga corpus not present (%v)", err)
+	}
+	return dir
+}
+
+func realPages(t *testing.T) []string {
+	t.Helper()
+	dir := realVolume(t)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Skipf("real manga corpus not present (%v) — skipping quality calibration", err)
@@ -62,7 +71,7 @@ func measureProfile(t *testing.T, path string, prof Profile) (score, ratio float
 	if err != nil {
 		t.Fatalf("%s: %v", filepath.Base(path), err)
 	}
-	outImg, _, err := image.Decode(bytes.NewReader(out))
+	outImg, _, err := image.Decode(bytes.NewReader(out.data))
 	if err != nil {
 		t.Fatalf("%s re-decode: %v", filepath.Base(path), err)
 	}
@@ -70,9 +79,9 @@ func measureProfile(t *testing.T, path string, prof Profile) (score, ratio float
 	if a.Bounds() != b.Bounds() {
 		// A resampled page cannot be compared pixel to pixel; the resolution
 		// floor is what guards those, tested separately.
-		return -1, float64(len(out)) / float64(len(raw))
+		return -1, float64(len(out.data)) / float64(len(raw))
 	}
-	return ssim(a, b), float64(len(out)) / float64(len(raw))
+	return ssim(a, b), float64(len(out.data)) / float64(len(raw))
 }
 
 // The profiles must actually hit the quality they promise, measured on real

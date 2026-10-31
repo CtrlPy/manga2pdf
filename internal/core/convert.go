@@ -2,7 +2,6 @@ package core
 
 import (
 	"archive/zip"
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -14,10 +13,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-
-	"github.com/pdfcpu/pdfcpu/pkg/api"
-	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu"
-	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/model"
 )
 
 // Progress reports where a conversion has got to. It is called from the
@@ -281,7 +276,7 @@ func convertVolume(ctx context.Context, vol Volume, dst string, opts Options, on
 	// written back by index, which keeps reading order exact however the
 	// workers interleave.
 	type slot struct {
-		data []byte
+		page encodedPage
 		src  int64
 		err  error
 	}
@@ -333,7 +328,7 @@ func convertVolume(ctx context.Context, vol Volume, dst string, opts Options, on
 				raw, err := reader.read(pg)
 				if err == nil {
 					slots[i].src = int64(len(raw))
-					slots[i].data, err = encodePage(raw, opts.Profile)
+					slots[i].page, err = encodePage(raw, opts.Profile)
 				}
 				slots[i].err = err
 				report(int(atomic.AddInt64(&done, 1)), len(vol.Pages))
@@ -346,7 +341,7 @@ func convertVolume(ctx context.Context, vol Volume, dst string, opts Options, on
 		return vr, err
 	}
 
-	encoded := make([][]byte, 0, len(vol.Pages))
+	encoded := make([]encodedPage, 0, len(vol.Pages))
 	for i, sl := range slots {
 		if sl.err != nil {
 			vr.Skipped = append(vr.Skipped, Skipped{
@@ -354,11 +349,18 @@ func convertVolume(ctx context.Context, vol Volume, dst string, opts Options, on
 			})
 			continue
 		}
-		encoded = append(encoded, sl.data)
+		encoded = append(encoded, sl.page)
 		vr.SourceBytes += sl.src
 	}
 
-	if len(encoded) == 0 {
+	// The pages are about to be copied into the PDF under construction, which
+	// is where they will live until it is written. Letting go of this slice
+	// first means a volume's worth of encoded pages is held once rather than
+	// twice at the moment the two overlap.
+	slots = nil
+	pageCount := len(encoded)
+
+	if pageCount == 0 {
 		return vr, errors.New("no readable pages")
 	}
 	if err := ctx.Err(); err != nil {
@@ -371,39 +373,8 @@ func convertVolume(ctx context.Context, vol Volume, dst string, opts Options, on
 	if info, err := os.Stat(vr.Path); err == nil {
 		vr.OutputBytes = info.Size()
 	}
-	vr.Pages = len(encoded)
+	vr.Pages = pageCount
 	return vr, nil
-}
-
-// writePDF assembles the pages and moves the finished file into place. The
-// rename is the last step, so a reader never sees a partial PDF and a crash
-// cannot leave a zero-byte file that looks like a result.
-func writePDF(ctx context.Context, dst string, pages [][]byte) error {
-	tmp := dst + ".partial"
-	defer os.Remove(tmp)
-
-	f, err := os.Create(tmp)
-	if err != nil {
-		return err
-	}
-
-	readers := make([]io.Reader, len(pages))
-	for i, p := range pages {
-		readers[i] = bytes.NewReader(p)
-	}
-
-	imp := pdfcpu.DefaultImportConfig()
-	conf := model.NewDefaultConfiguration()
-	conf.ValidationMode = model.ValidationRelaxed
-
-	if err := api.ImportImages(ctx, nil, f, readers, imp, conf); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp, dst)
 }
 
 // volumeReader hands back a page's bytes, whether it lives on disk or inside
