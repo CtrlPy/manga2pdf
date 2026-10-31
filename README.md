@@ -36,13 +36,20 @@ manga2pdf -p compact ~/Manga/Akira # smaller output
 | `-p, --profile` | `original` (default), `balanced`, `compact` |
 | `-o, --output` | where the PDFs go (default: `<source>-PDF`) |
 | `-f, --force` | replace PDFs that already exist |
+| `--names` | `profile` (default) → `Vol01_balanced.pdf`; `plain` → `Vol01.pdf` |
 | `-q, --quiet` | only report problems |
 
 Run it with no arguments for the terminal interface: pick a folder, see what
 would be produced, choose which volumes and how hard to compress, convert.
 
 `↑↓` move · `space` select a volume · `a` all · `→` pages · `1 2 3` quality ·
-`⏎` convert · `q` quit
+`o` output folder · `⏎` convert · `q` quit
+
+The output folder is edited on its own row — `tab` completes an existing path,
+`^w` goes up a level — and the row says whether it can be written to before
+anything starts. When a PDF is already there you are asked once, up front,
+whether to replace it, keep both, or leave it alone. Nothing is ever
+overwritten without that answer.
 
 ## Quality profiles
 
@@ -51,6 +58,9 @@ would be produced, choose which volumes and how hard to compress, convert.
 | **Original** | embeds pages untouched — a JPEG comes out byte for byte |
 | **Balanced** | re-encodes for a smaller file, keeping lettering sharp |
 | **Compact** | smaller still, for reading on a tablet |
+
+The quality is part of the file name — `Vol01_compact.pdf` — so the same volume
+can be converted twice and the results compared side by side.
 
 The lossy profiles do not apply a fixed recipe. Each page is scored against its
 source and a candidate is only accepted if it still clears the profile's quality
@@ -82,16 +92,23 @@ Formats: PNG, JPEG, WebP, GIF, BMP, TIFF.
 
 ```
 Berserk/                         Berserk-PDF/
-├── Vol01/                       ├── Vol01.pdf
-│   ├── Ch01/  001.png    ──►    ├── Vol02.pdf
-│   └── Ch02/  001.jpg           └── Berserk.pdf   ← loose root images
+├── Vol01/                       ├── Vol01_original.pdf
+│   ├── Ch01/  001.png    ──►    ├── Vol02_original.pdf
+│   └── Ch02/  001.jpg           └── Berserk_original.pdf   ← loose root images
 └── Vol02/     001.png
 ```
 
+Images lying loose in the source folder next to volume folders are offered as
+their own volume but not ticked: a folder that holds a cover, an icon or a
+screenshot beside the manga should not quietly produce a PDF of it. On the
+command line everything under the folder you named is converted, as it always
+was.
+
 ## The original shell script
 
-`manga2pdf.sh` still works exactly as it did, and its nine tests still pass
-against the new implementation:
+`manga2pdf.sh` still works exactly as it did — including the original file
+names, which it keeps by passing `--names plain` — and its nine tests still
+pass against the new implementation:
 
 ```bash
 ./manga2pdf.sh /path/to/manga_folder

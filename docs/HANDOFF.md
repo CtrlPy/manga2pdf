@@ -438,3 +438,74 @@ slightly bolder but sharp.
 3. Thumbnails for archive sources.
 4. Verify a macOS binary actually runs.
 5. The remaining animations and transitions from the identity sheet.
+
+---
+
+## 12. Acceptance cycle 1 (2026-10-31)
+
+Manual acceptance testing of the implemented TUI found four defects. All four
+had a single chain of causes behind them, and the fixes are below.
+
+### What actually went wrong
+
+The source that was converted was the **repository root**, not the manga
+folder. Everything else follows from that:
+
+- The output folder is `<source>-PDF`, so the PDFs went to
+  `/home/cosmo/Git/manga2pdf-PDF` — a sibling of the repository, outside it,
+  and nowhere the deleting was happening. Deleting the PDFs that *were* visible
+  therefore changed nothing, which made a correct collision check look like a
+  stuck cache.
+- `Pixel Cat Manga Portal.png` sits loose in that root. Images lying directly
+  in the source root become a volume named after the folder, so the logo became
+  `manga2pdf.pdf`. The scanner was doing exactly what it was written to do; the
+  rule was wrong, not the code.
+- The collision message read `use --force to replace it` — a command-line flag
+  offered to someone in an interface that has no command line. There was no way
+  to act on it at all, which is what made this a blocker rather than a nuisance.
+- The result screen counted a skipped *volume* among skipped *pages*, and
+  printed `DONE` over a run that wrote nothing.
+
+### Fixes
+
+| | |
+|---|---|
+| **Output name carries the quality** | `Vol01_balanced.pdf`. The same volume converts twice without the second result replacing the first. `--names plain` keeps the original names; the compatibility wrapper passes it. |
+| **Collisions are a question, not a refusal** | `core.Conflict` is `Skip`, `Replace` or `Rename`. The interface asks once, up front, listing how many files are in the way: `r` replace · `k` keep both · `s` skip · `esc` cancel. Nothing is ever overwritten without that answer. |
+| **The output folder is editable in place** | `o` turns the OUTPUT row into a field: `tab` completes an existing path, `^w` goes up a level, `~` expands. `core.CheckOutput` says whether the folder exists, will be created, or cannot be used — by trying a write, not by reading mode bits — and the row shows that before anything starts. |
+| **The plan names every file it would write** | Each volume shows `→ Vol01_compact.pdf`, marked when that file is already there, so the question at the end is never a surprise. |
+| **Loose root images are offered, not assumed** | A volume built from images lying directly in the source root alongside volume folders starts unselected, and the screen says why. This is a structural rule — manga pages are free to be named `logo.png`, so no name heuristic would be safe. The command line still converts everything under the folder it was given, which is its documented contract and the ninth legacy test. |
+| **The result screen states the outcome** | `core.Outcome` is `Complete`, `Partial` or `Nothing`, and the heading says which. Volumes and pages are counted apart, and conflicts apart from failures. |
+| **A rescan on the way back to the plan** | `n` after a conversion rescans the source, so files added or deleted since are picked up. Selections and the chosen output folder survive the rescan. |
+
+### Two fixes that were not in the report
+
+- The event loop ignored its context, so with the output field open there was
+  no key that could end the interface. A cancelled context now posts a quit
+  event.
+- The command line's per-page counter rewrites its own line, which in a
+  redirected log became one line per page. It reports once per volume when
+  stdout is not a terminal.
+
+### Verification
+
+- 24 new tests: 16 in `internal/core/output_test.go` (naming, conflict
+  policies, the result model, the output check, the scanner rule) and 8 in
+  `internal/tui/acceptance_test.go` (each reported defect driven through the
+  interface as keystrokes).
+- 56 Go tests in all — 43 in core, 13 in the interface. `-race` clean,
+  `go vet` clean.
+- The nine legacy shell tests still pass, unchanged.
+- The whole flow was driven in a real terminal through tmux: convert → convert
+  again → the question → keep both → skip → `NOTHING WRITTEN` → edit the output
+  folder → create it → convert into it.
+- Real manga unchanged: balanced 38.1 MB, compact 28.9 MB on part 1 — the same
+  numbers as before the change.
+
+### Still open after this cycle
+
+- A folder containing `.cbz` files alongside extracted folders converts only
+  the folders; archives are volumes only when one is opened directly. Nobody
+  has asked for the other behaviour, so it is recorded rather than changed.
+- Everything in §11's limitations stands: peak memory, ICC, the unexecuted
+  macOS binaries, archive thumbnails, the remaining animations.
