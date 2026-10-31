@@ -125,6 +125,8 @@ func (a *App) keyBrowse(ev *tcell.EventKey) bool {
 		return true
 	case '/':
 		a.filtering = true
+	case '?':
+		a.openDiagnostics()
 	case '~':
 		home, _ := os.UserHomeDir()
 		a.openDir(home)
@@ -287,7 +289,8 @@ func (a *App) drawBrowse(w, h int) {
 		// when the window is narrow, and opening a source is the whole point
 		// of the screen.
 		a.keybar(h-1, w, []string{
-			"↑↓ move", "⏎ open", "→ enter dir", "← up", "/ filter", "~ home", "q quit",
+			"↑↓ move", "⏎ open", "→ enter dir", "← up", "/ filter",
+			"~ home", "? terminal", "q quit",
 		})
 	}
 }

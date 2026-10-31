@@ -99,6 +99,8 @@ func (a *App) keyPreview(ev *tcell.EventKey) bool {
 		}
 	case 't':
 		a.cycleTier()
+	case '?':
+		a.openDiagnostics()
 	case 'n':
 		a.pageI = clamp(a.pageI+1, 0, len(vol.Pages)-1)
 	}
@@ -153,7 +155,7 @@ func (a *App) drawPreview(w, h int) {
 
 	a.drawRenderer(h-3, w)
 
-	hints := []string{"←→ page", "+ - zoom", "t renderer", "esc back"}
+	hints := []string{"←→ page", "+ - zoom", "t renderer", "? terminal", "esc back"}
 	if zoomLevels[a.zoom] > 1 {
 		hints = []string{"↑↓←→ move", "+ - zoom", "n next page", "t renderer", "esc back"}
 	}

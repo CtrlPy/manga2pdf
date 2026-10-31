@@ -25,6 +25,7 @@ const (
 	stateConverting
 	stateDone
 	stateLog
+	stateDiagnostics
 )
 
 // App holds everything the interface needs. All mutation happens on the event
@@ -76,8 +77,11 @@ type App struct {
 	// elapsed is how long the finished run took, frozen when it ended so the
 	// results screen does not go on counting.
 	elapsed time.Duration
-	// logI is where the error log is scrolled to.
-	logI int
+	// logI is where the error log is scrolled to, diagI the same for the
+	// terminal report, and diagFrom the screen it was opened from.
+	logI     int
+	diagI    int
+	diagFrom state
 	// animate is whether the composition moves. It is on by default and the
 	// reader can turn it off.
 	animate bool
@@ -300,6 +304,8 @@ func (a *App) onKey(ctx context.Context, ev *tcell.EventKey) bool {
 		return a.keyDone(ctx, ev)
 	case stateLog:
 		return a.keyLog(ev)
+	case stateDiagnostics:
+		return a.keyDiagnostics(ev)
 	}
 	return false
 }
@@ -391,6 +397,8 @@ func (a *App) keyPlan(ctx context.Context, ev *tcell.EventKey) bool {
 		a.editing, a.editBuf, a.err = true, a.plan.Output, ""
 	case 'p':
 		a.openPreview()
+	case '?':
+		a.openDiagnostics()
 	}
 	return false
 }

@@ -54,6 +54,8 @@ func (a *App) draw() {
 		a.drawDone(w, h)
 	case stateLog:
 		a.drawLog(w, h)
+	case stateDiagnostics:
+		a.drawDiagnostics(w, h)
 	}
 	a.screen.Show()
 	// Anything written straight to the terminal goes after the paint, or the
@@ -176,7 +178,7 @@ func (a *App) drawPlan(w, h int) {
 	default:
 		a.keybar(h-1, w, []string{
 			"↑↓ move", "space select", "→ pages", "p preview",
-			"a all", "1 2 3 quality", "o output", "⏎ convert", "q quit",
+			"a all", "1 2 3 quality", "o output", "? terminal", "⏎ convert", "q quit",
 		})
 	}
 }

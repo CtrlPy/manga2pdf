@@ -513,6 +513,8 @@ func (a *App) keyDone(ctx context.Context, ev *tcell.EventKey) bool {
 		a.state = stateLog
 	case 'r':
 		a.retry(ctx)
+	case '?':
+		a.openDiagnostics()
 	}
 	if ev.Key() == tcell.KeyEscape {
 		a.result, a.convErr = nil, nil
