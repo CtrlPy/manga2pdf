@@ -1114,3 +1114,36 @@ The storyboard strip is **gone from the running converting screen** on the
 owner's decision: the six-frame loop stays as the animation and as the visual
 documentation of it, but the reader sees the composition, not a demonstration
 of its frames.
+
+### 14.9 B6 — the terminal report
+
+`?` from any screen, `esc` back to where it was opened. The sixth of the
+agreed screens, and the one the others need: a preview that silently picks the
+wrong renderer is a bug report nobody can write, because the reader can see
+that it looks wrong and has no way to say anything more than that.
+
+Five sections, built entirely from what the probe already collected:
+
+| | |
+|---|---|
+| **RENDERER** | what is in use, whether that was automatic or chosen by hand, what else is available and how to cycle it — and what a renderer that was asked for fell back from |
+| **TERMINAL** | what it calls itself (XTVERSION, not `TERM` — that names the terminfo entry rather than the program), the cell size and where the figure came from, colour, the window in cells and pixels, and each protocol separately |
+| **TMUX** | only inside it: the outer terminal as tmux reports it, tmux's own conclusions about it, whether this tmux has sixel, whether passthrough is on, and the rule that follows |
+| **CONVERSION** | cpus, workers, the headroom the machine reported and the soft limit derived from it — because "why is this slow" is a question about those numbers |
+| **the evidence** | the terminal's reply verbatim, and `Caps.Why` line by line |
+
+Two things came out of running it on a real terminal:
+
+**The raw reply had a byte in it that was not text.** The report writes the
+terminal's answer back to the terminal, so every byte of it has to be safe to
+draw: a control character in there is a report about the terminal that breaks
+the terminal. `printable` now renders ESC as `\e` and anything else outside
+ordinary text as `\xNN`.
+
+**`TERM` said `xterm-256color` while XTVERSION said `Konsole 26.08.1`.** The
+second is the better evidence and is what the report shows; `TERM` appears only
+when nothing better is available, labelled as such.
+
+`core.Workers` and `core.Headroom` were exported for the conversion section.
+They are the figures the resource policy in §13.3 derives its decisions from,
+and a limit shown without the figure it came from explains nothing.
