@@ -1030,3 +1030,46 @@ was run ten times over to say so.
 Also recorded, because it looks like a failure and is not: **`go test -race
 ./internal/core` takes about 616 s and so exceeds Go's default 600 s test
 timeout.** It needs `-timeout 30m`.
+
+### 14.7 B4 — converting
+
+The screen that is up for as long as the work takes, so it answers the
+questions a wait produces: where are we, how much longer, and is anything
+going wrong.
+
+**The queue says what became of each volume, while the run is still going.**
+That needed one addition to core — `Options.OnVolume`, called once as each
+volume finishes with nil when it was written and the reason when it was not.
+A front end cannot work this out from `Progress`: that says which volume is
+being written, not what became of the ones behind it, and a volume shown as
+done when it failed is the screen telling the reader they have a book they do
+not have. Three states are distinguished, because they are three different
+things: written, failed, and left alone because the file was already there.
+
+**The clock is the rate so far**, which is the only rate anyone has. It settles
+within a few pages, it is marked `~`, and at the first moment — when there is
+nothing to divide by — there is no figure rather than an invented one.
+
+**Two bars, not one**: this volume and the whole run answer different questions
+— whether this file is nearly written, and whether the wait is nearly over.
+The run's progress counts volumes that failed as behind us, because they are.
+
+**The composition** is the mascot, a belt carrying pages, and the stack they
+land in, which fills as the volume does so the picture and the bar say the same
+thing. It is the only part of the screen that is decoration, so it is what a
+small terminal loses first — the pieces drop from the right, the mascot last,
+because it is the one that says the program is alive. `a` stops it, and the key
+bar says when it is stopped: a still picture otherwise looks like a program
+that has.
+
+**The storyboard** is drawn under the composition when the window is tall and
+wide enough. In the concept it is a sheet for the eye rather than a control,
+and it is here for the same reason — it says at a glance that the picture is a
+loop of six frames and not a program that has stopped. **It is the one element
+of B4 whose place in a running screen rather than a design sheet is a judgement
+call, and it is put to the owner as such.**
+
+Tested by building the state and drawing it, rather than by racing a real
+conversion to catch it mid-flight — the screen is a function of that state and
+nothing else, and three tests in this package had already been caught waiting
+on work they could not see finish.
