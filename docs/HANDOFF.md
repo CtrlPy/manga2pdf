@@ -528,3 +528,207 @@ folder. Everything else follows from that:
   has asked for the other behaviour, so it is recorded rather than changed.
 - Everything in §11's limitations stands: peak memory, ICC, the unexecuted
   macOS binaries, archive thumbnails, the remaining animations.
+
+---
+
+## 13. Phase A — technical reliability (2026-10-31)
+
+Approved as the first of three phases: reliability, then functional UX, then
+visual polish. The owner's instruction for this phase was explicit about
+priorities — **conversion and compression speed come first, minimal memory
+does not**; no arbitrary RAM target was to be adopted, and a strategy was to
+be derived from measurement.
+
+### 13.1 ICC profiles — integrated
+
+pdfcpu's image import drops an embedded ICC profile and writes `/DeviceRGB`.
+The profile is now carried from the source page into the PDF image object.
+
+Both halves had to move into one place:
+
+- The profile belongs to the **source**, so it survives a profile re-encoding
+  the pixels. A page converted at `compact` still gets the colour management
+  the scan declared.
+- Attaching happens **while the page is built**, not as a pass over the
+  finished file. `api.ImportImages` was replaced by the same sequence it runs
+  internally — `CreateContextWithXRefTable`, `CreateImageResources`,
+  `AppendPageTree`, `api.Write` — with the profile inserted between embedding
+  and page assembly. The alternative, patching afterwards, costs a full read
+  and write of the PDF.
+
+**The profile is attached only when its declared colour space has the same
+component count as the image.** A three-component profile on a one-component
+image is not a partial loss, it is a wrong instruction: the page would be
+rendered wrong rather than merely unmanaged. Greyscale conversion inside the
+lossy profiles is exactly the case this guards.
+
+Sources: JPEG `APP2` (reassembled across chunks) and PNG `iCCP` (zlib, read
+through a 16 MB limit so a crafted file cannot ask for unbounded memory).
+Exif-only profiles are not read; no page in the corpus has one.
+
+Verified end to end on a real manga page carrying a real 2576-byte profile:
+poppler reports colour space `icc`, the profile is byte-identical inside the
+PDF, and the image stream is still `jpeg` — the passthrough guarantee holds.
+**The owner's corpus itself carries no profiles** (163 pages, zero), so this
+is proven by test and by injection, not by his own files.
+
+### 13.2 Page geometry — 96 DPI restored
+
+Measured, not assumed:
+
+| | page box for an 800×1007 px page |
+|---|---|
+| the original tool (`img2pdf`) | 600 × 755.25 pt |
+| pdfcpu as it was being used | 800 × 1007 pt |
+
+pdfcpu's `Pos: Full` writes the pixel count straight into the MediaBox, which
+*is* 72 DPI, and ignores its own `DPI` setting on that path. The owner's
+reference PDFs are 600 × 755.25. The pages themselves declare nothing: JFIF
+`units=0` means the density numbers are an aspect ratio, so `img2pdf` fell
+back to its 96 DPI default.
+
+Decision: **honour what the image declares, fall back to 96.** 72 bought
+nothing and made every page 33% larger in physical size than the owner's own
+reference. Declared resolutions now read from JFIF `APP0` (dots per inch and
+dots per centimetre) and PNG `pHYs`.
+
+The box is computed from the **source** dimensions, so a resampled page keeps
+the physical size of the page it came from: profiles stay interchangeable on a
+reader that honours page size. Confirmed against the owner's reference:
+identical `600 x 755.25 pts`, poppler reports 96×96 ppi.
+
+### 13.3 Resource strategy — measured, not targeted
+
+The study lives in `internal/core/perf_test.go` and runs on the owner's real
+volume with `-perf`. Each configuration runs in a process of its own, because
+peak RSS is a high-water mark that never comes back down.
+
+77 pages / 39.9 MB, compact profile, 8 cores:
+
+| workers | wall | CPU | peak RSS |
+|---|---|---|---|
+| 1 | 18.3 s | 18.7 s | 452 MB |
+| 2 | 16.5 s | 24.8 s | 674 MB |
+| 4 | **14.0 s** | 30.1 s | 757 MB |
+| 6 | 13.8 s | 38.8 s | 908 MB |
+| 8 | 14.0 s | 45.2 s | 1327 MB |
+
+**Four workers is the knee.** Past it wall time is flat inside measurement
+noise while CPU rises by half and footprint by three quarters.
+
+Garbage-collector headroom is not a speed lever here — GOGC 50/100/200/400 all
+land within 6% of each other on wall time while the peak ranges 641 MB to
+1844 MB. The default is left alone.
+
+A soft limit is nearly free where it matters: `GOMEMLIMIT=512MiB` at four
+workers ran within 1% of unconstrained time at 521 MB peak. At 256 MiB the
+limit is below the live working set, so it stops holding the peak down and
+only makes the collector thrash (296 cycles against 33) — useful as survival,
+not as a target.
+
+Passthrough (`original`) peaks at ~350 MB and is indifferent to worker count:
+that is the floor, made of the PDF under construction and the finished pages
+waiting to enter it, not of encoding.
+
+**The policy that follows**, in `internal/core/resources.go`:
+
+- Workers default to `min(GOMAXPROCS, 4)` — the measured knee, not the core
+  count.
+- The budget is 70% of the kernel's `MemAvailable`. It only ever *lowers* the
+  worker count: `(budget − 350 MB) / 100 MB`, floor 1. An unknown amount of
+  memory is not a reason to run slowly, so an unreadable `/proc/meminfo`
+  (every non-Linux target) leaves everything at the fast setting.
+- The binary sets a soft heap limit to the same budget, and never overrides a
+  `GOMEMLIMIT` the user set. On the development machine the limit lands far
+  above the working set and never engages.
+
+### 13.4 The encoding ladder — 32% faster, byte-identical output
+
+A CPU profile showed the compact profile spending 34% of its time in
+`compress/flate` and 16% in greyscale conversion. The corpus is 72 PNG to 5
+JPEG, so the palette ladder dominates, and it was paying twice for nothing:
+
+- Every candidate was **encoded, then decoded again** so the quality gate
+  could score it. PNG is lossless, so the decoded candidate is pixel for pixel
+  the image that was encoded. The gate now scores the reduced image directly
+  and encodes only what passes.
+- `grayOf` went through `At()` per pixel. An indexed page has at most 256
+  distinct colours, so the luma of each is now computed once into a lookup
+  table — bit-identical by construction. A JPEG's `Y` plane *is* this luma, so
+  it is copied rather than reconstructed through RGB.
+
+| compact, 4 workers | wall | CPU |
+|---|---|---|
+| before | 20.6 s | 56.7 s |
+| after | 14.0 s | 30.1 s |
+
+**Equivalence was proven, not assumed**: a throw-away test ran the old ladder
+and the new one over every page of the real corpus at both lossy profiles —
+141 page/profile pairs, zero differences in the chosen bytes.
+
+Output sizes against the calibration baseline: original +0.00%, balanced
++0.09%, compact +0.20%. `TestProfileOutputSizesHaveNotDrifted` now fails on
+more than 5% drift in either direction.
+
+Conversion is deterministic in content: two runs of the same volume produce
+byte-identical image streams; the 68 bytes that differ are pdfcpu's `/ID` and
+creation date in the trailer.
+
+### 13.5 Cancellation and leftovers
+
+Measured in the product, not in the spike — cancel to return:
+
+| profile | latency |
+|---|---|
+| original | 0.36 ms |
+| balanced | 123 ms |
+| compact | 99 ms |
+
+The bound is one page's encoding, which is where the workers check. Locked by
+`TestCancellationRespondsPromptly` at a deliberately loose 2 s, and by
+`TestCancellationKeepsVolumesAlreadyWritten`: cancelling means stop, not undo,
+so a volume already written stays on disk and in the report.
+
+Two leftover defects, both found by observation rather than by review:
+
+- **SIGHUP was not handled.** Closing a terminal or ending a tmux session
+  hangs up every process in it; the run died mid-write and left the `.partial`
+  file behind. Found by doing exactly that while taking screenshots. Now
+  cancels like Ctrl-C, verified against the real binary: output directory
+  empty, exit code 1.
+- **An orphaned `.partial` was never cleaned up by anyone.** A run killed
+  outright cannot run its own cleanup. `Convert` now sweeps them before it
+  starts — restricted to regular files in its own output folder whose names
+  begin with a volume name from this plan and end in `.pdf.partial`. A blanket
+  `*.partial` sweep would be a cheaper rule and a worse one: the working tree
+  holds the owner's manga and PDFs.
+
+### 13.6 State after Phase A
+
+`go vet` clean, `go test -race ./...` clean, 75 Go tests, the nine legacy shell
+tests unchanged and passing.
+
+Answered since §7 was written:
+
+| Question | Answer |
+|---|---|
+| MediaBox DPI 72 vs 96 | 96, with declared resolutions honoured — §13.2 |
+| ICC restoration | integrated inline — §13.1 |
+| Peak memory | characterised and governed by policy, not by a target — §13.3 |
+
+Still open, unchanged: AVIF (deferred beyond this MVP by the owner), macOS
+binaries built but never executed, `.cbz` beside extracted folders.
+
+New and recorded rather than fixed:
+
+- **`internal/core/perf_test.go` is a measurement harness, not a guard.** It
+  does not run without `-perf` and asserts nothing; the guards are the size
+  baseline and the SSIM targets.
+- **The memory policy is Linux-only.** `MemAvailable` has no portable
+  equivalent; on macOS nothing is constrained, which is what the code did
+  before the policy existed.
+- **Peak RSS still scales with volume size**, because the finished pages and
+  the PDF under construction both hold them. The overlap was halved — the
+  pages are released as they enter the document — but removing the term
+  entirely would mean streaming into a PDF writer that does not keep the
+  document in memory, which pdfcpu is not.
