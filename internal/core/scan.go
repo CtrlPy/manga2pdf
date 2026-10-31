@@ -29,6 +29,15 @@ var imageExts = map[string]bool{
 var archiveExts = map[string]bool{".cbz": true, ".zip": true}
 
 func isImageExt(ext string) bool   { return imageExts[strings.ToLower(ext)] }
+
+// IsPage reports whether a file name is one of the image formats that can
+// become a PDF page. A front end describing a folder before it is scanned asks
+// this rather than carrying its own list, so there is one answer to what
+// counts as a page.
+func IsPage(name string) bool { return isImageExt(filepath.Ext(name)) }
+
+// IsArchive reports whether a file name is an archive of pages.
+func IsArchive(name string) bool { return isArchiveExt(filepath.Ext(name)) }
 func isArchiveExt(ext string) bool { return archiveExts[strings.ToLower(ext)] }
 
 // isHidden reports whether a directory entry should be skipped as metadata

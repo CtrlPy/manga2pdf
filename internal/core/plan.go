@@ -55,6 +55,51 @@ func (v Volume) Bytes() int64 {
 	return n
 }
 
+// Chapters are the sub-folders the volume's pages came from, in reading order
+// and without repeats. They are what tells a complete book from a folder that
+// is missing half of it, which is the question a reader has before converting
+// rather than after.
+//
+// A volume whose pages lie directly in its folder has no chapters: reporting
+// one named "." would be an invention rather than a description.
+func (v Volume) Chapters() []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, p := range v.Pages {
+		// Pages from disk are separated by the platform's separator and pages
+		// from an archive by a slash; both describe the same nesting.
+		rel := strings.ReplaceAll(p.Rel, `\`, "/")
+		rel = strings.ReplaceAll(rel, string(filepath.Separator), "/")
+		i := strings.IndexByte(rel, '/')
+		if i <= 0 {
+			continue
+		}
+		if name := rel[:i]; !seen[name] {
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// Unreadable lists the pages that cannot become a PDF page. A zero-byte file
+// is the case that actually happens — a download that stopped, or a sync that
+// created the name before the content — and the converter skips it. Reporting
+// it from the plan turns a surprise at the end into a warning at the start.
+//
+// It is deliberately a cheap, structural test: scanning reads directory
+// metadata only, and opening every page to find out whether it decodes would
+// cost as much as converting.
+func (v Volume) Unreadable() []Page {
+	var out []Page
+	for _, p := range v.Pages {
+		if p.Size == 0 {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 // NameStyle selects how an output file is named.
 type NameStyle int
 
