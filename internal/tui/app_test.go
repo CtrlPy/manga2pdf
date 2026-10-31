@@ -3,6 +3,7 @@ package tui
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -242,5 +244,63 @@ func writeBroken(t *testing.T, path string) {
 	}
 	if err := os.WriteFile(path, nil, 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// stubbornScreen refuses to take an event until it has refused a given number
+// of times, which is what a full event queue looks like from the outside.
+type stubbornScreen struct {
+	tcell.Screen
+	mu    sync.Mutex
+	fails int
+	got   []tcell.Event
+}
+
+func (s *stubbornScreen) PostEvent(ev tcell.Event) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.fails > 0 {
+		s.fails--
+		return errors.New("event queue is full")
+	}
+	s.got = append(s.got, ev)
+	return nil
+}
+
+func (s *stubbornScreen) delivered() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.got)
+}
+
+// The event that says a run has finished cannot be dropped: a lost one leaves
+// the interface on the converting screen for ever, with the work done and
+// nothing moving. Found under the race detector, where the event loop drains
+// slowly enough for the queue to fill.
+func TestPostKeepsTryingUntilTheEventLands(t *testing.T) {
+	s := &stubbornScreen{fails: 20}
+	start := time.Now()
+	post(s, &doneEvent{})
+	if n := s.delivered(); n != 1 {
+		t.Fatalf("the event was delivered %d times, want once", n)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("it took %v to get one event through twenty refusals", d)
+	}
+}
+
+// And it gives up rather than blocking for ever: by then either the queue has
+// drained or there is no interface left to tell.
+func TestPostGivesUpOnAScreenThatIsGone(t *testing.T) {
+	s := &stubbornScreen{fails: 1 << 30}
+	done := make(chan struct{})
+	go func() { post(s, &doneEvent{}); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("post never returned on a screen that never takes anything")
+	}
+	if n := s.delivered(); n != 0 {
+		t.Errorf("%d events were delivered to a screen that refused them all", n)
 	}
 }

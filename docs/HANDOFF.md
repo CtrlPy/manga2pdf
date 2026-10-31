@@ -1147,3 +1147,28 @@ when nothing better is available, labelled as such.
 `core.Workers` and `core.Headroom` were exported for the conversion section.
 They are the figures the resource policy in §13.3 derives its decisions from,
 and a limit shown without the figure it came from explains nothing.
+
+### 14.10 A dropped event left the interface stuck
+
+Found by the race detector on the way to handing Phase B over, and it is not a
+test artefact: **the event that says a conversion has finished was posted with
+its error discarded.** tcell drops an event when its queue is full and says so
+in the return value; the interface threw that away. A dropped one leaves the
+screen on `CONVERTING` for ever, with every volume marked done, the work
+finished and nothing moving.
+
+It needs the queue to fill, which needs the event loop to fall behind, which
+the race detector produces reliably and a slow machine or a long volume would
+produce eventually. The converting screen makes it likelier: it animates, so
+every tick is a repaint as well.
+
+Most events can be dropped — another tick comes in a twelfth of a second, and
+the next progress report supersedes the last. The ones that cannot are the end
+of a run, the end of a volume, and the signal to quit, and those now retry for
+a couple of seconds before giving up. Giving up is right: by then either the
+queue has drained or there is no interface left to tell.
+
+The regression test is on the delivery itself rather than on the screen,
+because the screen only reproduces it under `-race`: a screen that refuses
+twenty events in a row still receives the one that matters, and one that
+refuses for ever does not hold the goroutine.

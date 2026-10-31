@@ -227,7 +227,7 @@ func runWith(ctx context.Context, screen tcell.Screen, source string, caps termi
 
 	go func() {
 		<-ctx.Done()
-		_ = screen.PostEvent(&quitEvent{})
+		post(screen, &quitEvent{})
 	}()
 
 	a.draw()
@@ -268,6 +268,27 @@ func runWith(ctx context.Context, screen tcell.Screen, source string, caps termi
 		}
 		a.settle()
 		a.draw()
+	}
+}
+
+// post delivers an event that must not be lost.
+//
+// tcell's PostEvent drops the event when the queue is full and says so in its
+// error, which the interface used to discard. Most events can be dropped —
+// another tick comes in a twelfth of a second, and the next progress report
+// supersedes the last — but the ones that say a run has finished cannot be:
+// a lost one leaves the interface on the converting screen for ever, with the
+// work done and nothing moving. Seen under the race detector, where the event
+// loop drains slowly enough for the queue to fill.
+//
+// It gives up after a couple of seconds rather than blocking for ever: by then
+// either the queue has drained or there is no interface left to tell.
+func post(screen tcell.Screen, ev tcell.Event) {
+	for i := 0; i < 400; i++ {
+		if err := screen.PostEvent(ev); err == nil {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 
@@ -532,11 +553,13 @@ func (a *App) startConversion(ctx context.Context, onConflict core.Conflict) {
 				_ = a.screen.PostEvent(&progressEvent{p: p})
 			},
 			OnVolume: func(name string, skip *core.Skipped) {
-				_ = a.screen.PostEvent(&volumeEvent{name: name, skip: skip})
+				// Not lossy: a dropped one leaves a volume shown as still
+				// being written long after it has been.
+				post(a.screen, &volumeEvent{name: name, skip: skip})
 			},
 		})
 		cancel()
-		_ = a.screen.PostEvent(&doneEvent{res: res, err: err})
+		post(a.screen, &doneEvent{res: res, err: err})
 	}()
 }
 
