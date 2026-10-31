@@ -918,3 +918,43 @@ Known and deliberate:
 - **Reading a page out of an archive opens the archive for that page.**
   Converting does not; it reads a whole volume in order. A preview reads
   whatever the reader is looking at, one page at a time and at human speed.
+
+### 14.4 Staleness, measured properly
+
+`Plan.Stale()` first watched directory time stamps alone. Asked to check what
+that actually caught, it caught less than it looked like:
+
+- **A page rewritten in place was invisible.** 67 bytes replaced by 4096 under
+  the same name: the directory's time was unmoved and the plan went on saying
+  67. Worse, a page truncated to nothing stayed unflagged — so the plan
+  promised a page the conversion was about to skip.
+- **A directory's time stamp is written from a coarse clock.** Measured here:
+  **200 of 200** create-and-remove pairs left it unmoved. A page appearing or
+  disappearing within a tick of the scan was simply not seen, and the test that
+  claimed otherwise was passing on timing.
+
+So the check is now two things, neither of them a guess:
+
+| what can change | how it is caught |
+|---|---|
+| which pages there are | every watched directory is **counted** again — one directory read, and no clock involved |
+| what each page is | every page's size and time stamp, compared with the scan's |
+| a page's content, with size and time stamp both unchanged | **not caught**, deliberately: telling that apart means reading every page to hash it, which costs what converting costs, and nothing that happens on a disk by itself preserves both |
+
+**This is exactly as strong as scanning the source again**, because a scan
+reads nothing about a page that is not compared here: a path, a size and a
+time stamp. Measured on the real 77-page volume it costs **110 µs** against
+**269 µs** to rescan — the same answer for 40% of the work, paid once, when a
+front end asks.
+
+### 14.5 `--tui`
+
+`manga2pdf --tui <source>` opens the interface on a source instead of
+converting it. A source on its own still converts: that is the original tool's
+whole behaviour and the nine shell tests are its contract.
+
+It exists because there was no way to open the interface on a particular
+volume, which made testing the interface against real manga awkward — and
+awkward enough that it was done wrong, converting a volume by accident. The
+quality and the output folder are chosen on screen, so the conversion options
+are not read when it is passed.
