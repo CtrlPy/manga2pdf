@@ -43,28 +43,62 @@ func ParseProfile(s string) (Profile, bool) {
 }
 
 // params describes what a lossy profile is allowed to do to a page.
+//
+// Resampling thresholds are expressed in terms of the page's *short* edge —
+// its width, for the portrait pages manga is drawn on. Width is what carries
+// legibility: lettering runs across the page, so losing horizontal resolution
+// is what makes small text merge. Measuring the long edge instead silently
+// shrinks an ordinary 1280x1830 page to 840 wide, which is well past the point
+// where Cyrillic and CJK lettering stops being comfortable.
 type params struct {
-	// quality is the JPEG quality for re-encoded pages.
-	quality int
-	// resampleAbove is the long-edge pixel count beyond which a page is
-	// considered oversized for tablet reading. Pages at or below it keep
-	// their resolution.
+	// qualities are JPEG quality settings to try, most aggressive first.
+	// The first one that still clears minSSIM wins, so a page is compressed
+	// as hard as it individually tolerates rather than as hard as a single
+	// constant guesses the whole volume tolerates.
+	qualities []int
+	// resampleAbove is the short-edge pixel count beyond which a page counts
+	// as oversized for tablet reading. Pages at or below it keep their
+	// resolution and are only re-encoded.
 	resampleAbove int
-	// resampleTo is the long edge a resampled page is reduced to.
+	// resampleTo is the short edge a resampled page is reduced to.
 	resampleTo int
+	// paletteColors caps the palette of an indexed page. Scanlation releases
+	// are often already quantised to a few dozen grey levels, and for those
+	// JPEG is simply the wrong tool — it produces a *larger* file at every
+	// quality. Thinning the palette is the only thing that actually shrinks
+	// them, and it does so without touching resolution or sharpness.
+	// Empty leaves the palette alone.
+	paletteColors []int
+	// minSSIM is the structural-similarity score a re-encoded page must
+	// still reach against its source. A candidate that scores below it is
+	// discarded however small it is: size is never worth a page the reader
+	// struggles with.
+	minSSIM float64
 }
 
-// minLongEdge is the floor no profile may cross. Measured on real manga: at
-// roughly this width small lettering is still sharp, and below it the strokes
-// start to merge. Size is never worth an unreadable page.
-const minLongEdge = 1000
+// minShortEdge is the floor no profile may cross. Measured on real manga with
+// small lettering: around this width strokes are still separate, and below it
+// they start to merge. Size is never worth an unreadable page.
+const minShortEdge = 1000
 
 func (p Profile) params() params {
 	switch p {
 	case ProfileBalanced:
-		return params{quality: 88, resampleAbove: 2000, resampleTo: 1600}
+		// Only genuinely oversized scans are resampled, so a typical
+		// release at 1200-1600 px wide keeps every pixel.
+		return params{
+			qualities:     []int{90, 94, 96},
+			paletteColors: []int{16, 24},
+			resampleAbove: 2000, resampleTo: 1600,
+			minSSIM: 0.995,
+		}
 	case ProfileCompact:
-		return params{quality: 80, resampleAbove: 1600, resampleTo: 1200}
+		return params{
+			qualities:     []int{84, 88, 92},
+			paletteColors: []int{8, 12, 16},
+			resampleAbove: 1600, resampleTo: 1280,
+			minSSIM: 0.990,
+		}
 	default:
 		return params{}
 	}

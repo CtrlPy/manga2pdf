@@ -5,15 +5,16 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/png"
+	"sort"
 
 	// Decoders for every format Scan accepts.
 	_ "image/gif"
 	_ "image/jpeg"
-	_ "image/png"
 
 	"github.com/gen2brain/jpegli"
-	"golang.org/x/image/draw"
 	_ "golang.org/x/image/bmp"
+	"golang.org/x/image/draw"
 	_ "golang.org/x/image/tiff"
 	_ "golang.org/x/image/webp"
 )
@@ -45,24 +46,141 @@ func encodePage(raw []byte, prof Profile) ([]byte, error) {
 	}
 
 	p := prof.params()
-	img = resample(img, p)
-	img = toGrayIfMonochrome(img)
+	resampled := resample(img, p)
 
+	// Two candidates, because neither wins everywhere: JPEG shrinks
+	// photographic pages and oversized scans, while thinning an indexed
+	// palette is the only thing that helps a release that was already
+	// quantised to a few dozen grey levels — on those, JPEG is larger at
+	// every quality setting. Whichever comes out smaller wins, and if neither
+	// beats the source the page is left exactly as it arrived.
+	// The reference the candidates are scored against. A resampled page has
+	// no pixel-to-pixel reference, so for those the resolution floor is the
+	// guard instead.
+	var ref *image.Gray
+	if resampled == img {
+		ref = grayOf(img)
+	}
+
+	best := raw
+	// consider accepts a candidate if it is smaller than what we have and
+	// still clears the profile's quality bar. It reports whether it was
+	// accepted, so the caller can stop climbing the ladder.
+	consider := func(out []byte) bool {
+		if len(out) >= len(best) {
+			return false
+		}
+		if ref != nil {
+			cand, _, err := image.Decode(bytes.NewReader(out))
+			if err != nil {
+				return false
+			}
+			if ssim(ref, grayOf(cand)) < p.minSSIM {
+				return false // too lossy for this profile, whatever it saves
+			}
+		}
+		best = out
+		return true
+	}
+
+	// Only one of the two paths is worth trying per page, and which one is
+	// decided by the source. A release already quantised to a small palette
+	// is bigger as a JPEG at every quality setting — measured, not assumed —
+	// so running that ladder would burn time to reach a worse answer.
+	if indexed, ok := resampled.(*image.Paletted); ok && len(indexed.Palette) <= smallPaletteLimit {
+		for _, n := range p.paletteColors {
+			if out, ok := encodeReducedPalette(resampled, n); ok && consider(out) {
+				break
+			}
+		}
+		return best, nil
+	}
+
+	gray := toGrayIfMonochrome(resampled)
+	for _, q := range p.qualities {
+		if out, err := encodeJPEG(gray, q); err == nil && consider(out) {
+			break // the most aggressive setting this page tolerates
+		}
+	}
+	return best, nil
+}
+
+func encodeJPEG(img image.Image, quality int) ([]byte, error) {
 	var buf bytes.Buffer
+	// Both options default to true only when no option struct is passed at
+	// all; supplying one makes them take their zero value, which costs
+	// several percent for nothing.
 	opts := &jpegli.EncodingOptions{
-		Quality: p.quality,
-		// Both default to true only when no options are passed at all; with a
-		// struct they take their zero value, which costs several percent.
+		Quality:              quality,
 		OptimizeCoding:       true,
 		AdaptiveQuantization: true,
 	}
 	if err := jpegli.Encode(&buf, img, opts); err != nil {
 		return nil, fmt.Errorf("cannot encode page: %w", err)
 	}
-	if buf.Len() >= len(raw) {
-		return raw, nil // re-encoding did not help; keep the original
-	}
 	return buf.Bytes(), nil
+}
+
+// smallPaletteLimit is the palette size below which a page is treated as
+// already-quantised line art rather than a photograph.
+const smallPaletteLimit = 64
+
+// encodeReducedPalette thins an indexed page down to the colours it actually
+// leans on. It only applies to pages that are already indexed: those are the
+// scanlation releases where this is the one effective lever. Anything else is
+// left for the JPEG path.
+func encodeReducedPalette(img image.Image, maxColors int) ([]byte, bool) {
+	if maxColors <= 0 {
+		return nil, false
+	}
+	src, ok := img.(*image.Paletted)
+	if !ok || len(src.Palette) <= maxColors {
+		return nil, false
+	}
+
+	counts := make([]int, len(src.Palette))
+	for _, idx := range src.Pix {
+		if int(idx) < len(counts) {
+			counts[idx]++
+		}
+	}
+	keep := make([]int, 0, len(counts))
+	for i, c := range counts {
+		if c > 0 {
+			keep = append(keep, i)
+		}
+	}
+	if len(keep) <= maxColors {
+		return nil, false // already within budget; nothing to gain
+	}
+	sort.Slice(keep, func(i, j int) bool { return counts[keep[i]] > counts[keep[j]] })
+	keep = keep[:maxColors]
+
+	newPalette := make(color.Palette, len(keep))
+	for i, idx := range keep {
+		newPalette[i] = src.Palette[idx]
+	}
+
+	// Map every original entry to the nearest surviving colour once, then
+	// remap the pixels through that table.
+	remap := make([]uint8, len(src.Palette))
+	for i, c := range src.Palette {
+		remap[i] = uint8(newPalette.Index(c))
+	}
+
+	dst := image.NewPaletted(src.Bounds(), newPalette)
+	for i, idx := range src.Pix {
+		if int(idx) < len(remap) {
+			dst.Pix[i] = remap[idx]
+		}
+	}
+
+	var buf bytes.Buffer
+	enc := png.Encoder{CompressionLevel: png.DefaultCompression}
+	if err := enc.Encode(&buf, dst); err != nil {
+		return nil, false
+	}
+	return buf.Bytes(), true
 }
 
 // resample shrinks a page that is larger than a tablet can show, and never
@@ -74,22 +192,22 @@ func resample(img image.Image, p params) image.Image {
 	}
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
-	long := w
-	if h > long {
-		long = h
+	short := w
+	if h < short {
+		short = h
 	}
-	if long <= p.resampleAbove {
+	if short <= p.resampleAbove {
 		return img
 	}
 	target := p.resampleTo
-	if target < minLongEdge {
-		target = minLongEdge
+	if target < minShortEdge {
+		target = minShortEdge
 	}
-	if target >= long {
+	if target >= short {
 		return img
 	}
 
-	scale := float64(target) / float64(long)
+	scale := float64(target) / float64(short)
 	nw, nh := int(float64(w)*scale+0.5), int(float64(h)*scale+0.5)
 	if nw < 1 || nh < 1 {
 		return img
@@ -150,5 +268,3 @@ func looksGray(img image.Image) bool {
 	}
 	return true
 }
-
-var _ = color.Gray{}

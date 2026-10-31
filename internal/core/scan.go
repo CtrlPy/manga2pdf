@@ -3,6 +3,7 @@ package core
 import (
 	"archive/zip"
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -11,6 +12,11 @@ import (
 	"sort"
 	"strings"
 )
+
+// ErrNoImages means the source exists but holds nothing convertible. It is a
+// distinct error because the original tool treated this as "nothing to do" and
+// exited successfully, and that behaviour is part of the CLI contract.
+var ErrNoImages = errors.New("no images found")
 
 // imageExts are the page formats we can embed. Decoding is handled by the
 // standard library plus golang.org/x/image; anything outside this set is
@@ -125,7 +131,7 @@ func Scan(ctx context.Context, src string) (*Plan, error) {
 
 func finish(plan *Plan) (*Plan, error) {
 	if len(plan.Volumes) == 0 {
-		return nil, fmt.Errorf("no images found in %s", filepath.Base(plan.Source))
+		return nil, fmt.Errorf("%w in %s", ErrNoImages, filepath.Base(plan.Source))
 	}
 	return plan, nil
 }
@@ -218,7 +224,7 @@ func scanArchive(ctx context.Context, src string) (Volume, error) {
 	sort.Slice(pages, func(i, j int) bool { return NaturalLess(pages[i].Rel, pages[j].Rel) })
 
 	if len(pages) == 0 {
-		return Volume{}, fmt.Errorf("no images found in %s", filepath.Base(src))
+		return Volume{}, fmt.Errorf("%w in %s", ErrNoImages, filepath.Base(src))
 	}
 	base := strings.TrimSuffix(filepath.Base(src), filepath.Ext(src))
 	return Volume{Name: base, Root: src, Pages: pages, Selected: true}, nil

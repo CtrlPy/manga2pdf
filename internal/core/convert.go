@@ -10,7 +10,10 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/pdfcpu/pdfcpu/pkg/api"
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu"
@@ -66,6 +69,9 @@ type Options struct {
 	// Progress, if set, is called as pages are processed.
 	Progress func(Progress)
 }
+
+// maxEncodeWorkers bounds how many pages are held in memory at once.
+const maxEncodeWorkers = 4
 
 // ErrNoOutput means nothing could be converted at all.
 var ErrNoOutput = errors.New("no volumes could be converted")
@@ -135,25 +141,85 @@ func convertVolume(ctx context.Context, vol Volume, outDir string, opts Options,
 	}
 	defer reader.Close()
 
-	encoded := make([][]byte, 0, len(vol.Pages))
-	for i, pg := range vol.Pages {
-		if err := ctx.Err(); err != nil {
-			return vr, err
-		}
-		onPage(i+1, len(vol.Pages))
+	// Pages are independent, so they are encoded in parallel. The results are
+	// written back by index, which keeps reading order exact however the
+	// workers interleave.
+	type slot struct {
+		data []byte
+		src  int64
+		err  error
+	}
+	slots := make([]slot, len(vol.Pages))
 
-		raw, err := reader.read(pg)
-		if err != nil {
-			vr.Skipped = append(vr.Skipped, Skipped{Volume: vol.Name, Page: pg.Rel, Reason: err.Error()})
+	// Bounded rather than one worker per core: each in-flight page holds a
+	// decoded bitmap plus its candidates, so the ceiling here is really a
+	// memory ceiling. Four keeps most of the speed-up at half the footprint.
+	workers := runtime.GOMAXPROCS(0)
+	if workers > maxEncodeWorkers {
+		workers = maxEncodeWorkers
+	}
+	if workers > len(vol.Pages) {
+		workers = len(vol.Pages)
+	}
+	if workers < 1 {
+		workers = 1
+	}
+
+	var (
+		wg     sync.WaitGroup
+		next   int64 // next page index to claim
+		done   int64 // pages finished, for progress
+		abort  atomic.Bool
+		progMu sync.Mutex
+	)
+	// Workers run concurrently, but a caller's progress callback is only ever
+	// entered one at a time: a UI should not have to be goroutine-safe to
+	// draw a counter.
+	report := func(n, total int) {
+		progMu.Lock()
+		defer progMu.Unlock()
+		onPage(n, total)
+	}
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				i := int(atomic.AddInt64(&next, 1) - 1)
+				if i >= len(vol.Pages) || abort.Load() {
+					return
+				}
+				if ctx.Err() != nil {
+					abort.Store(true)
+					return
+				}
+				pg := vol.Pages[i]
+				raw, err := reader.read(pg)
+				if err == nil {
+					slots[i].src = int64(len(raw))
+					slots[i].data, err = encodePage(raw, opts.Profile)
+				}
+				slots[i].err = err
+				report(int(atomic.AddInt64(&done, 1)), len(vol.Pages))
+			}
+		}()
+	}
+	wg.Wait()
+
+	if err := ctx.Err(); err != nil {
+		return vr, err
+	}
+
+	encoded := make([][]byte, 0, len(vol.Pages))
+	for i, sl := range slots {
+		if sl.err != nil {
+			vr.Skipped = append(vr.Skipped, Skipped{
+				Volume: vol.Name, Page: vol.Pages[i].Rel, Reason: sl.err.Error(),
+			})
 			continue
 		}
-		out, err := encodePage(raw, opts.Profile)
-		if err != nil {
-			vr.Skipped = append(vr.Skipped, Skipped{Volume: vol.Name, Page: pg.Rel, Reason: err.Error()})
-			continue
-		}
-		encoded = append(encoded, out)
-		vr.SourceBytes += int64(len(raw))
+		encoded = append(encoded, sl.data)
+		vr.SourceBytes += sl.src
 	}
 
 	if len(encoded) == 0 {
