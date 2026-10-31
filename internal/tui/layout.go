@@ -378,3 +378,104 @@ func (l layout) gridRows() int {
 // reserved whether or not it is needed, so the grid does not change size
 // depending on how many pages a volume happens to have.
 func (l layout) gridHeight() int { return l.bottom - l.top - 3 }
+
+// ── the source browser ───────────────────────────────────────────────────────
+
+// Browser proportions. The listing is narrower than the plan's volume pane:
+// what is on the right — the structure found inside the row under the cursor —
+// is the reason the screen exists, and spelling out a volume name and a page
+// count takes room.
+const (
+	minBrowsePane    = 18
+	maxBrowsePanePct = 45
+	// structureFloor is what the right pane needs before the listing may take
+	// any more: a tree stem, a name worth reading, and a page count.
+	structureFloor = 28
+)
+
+// browseLayout works out the frame for the source browser. metaW is the width
+// of the metadata column in the listing — how big an archive is, how many
+// pages or folders are inside — which the caller measures from what it is
+// actually about to draw.
+func browseLayout(w, h int, names []string, metaW int) layout {
+	// The panes run from under the path row to the rule above the key bar.
+	l := layout{w: w, h: h, top: 6, bottom: h - 2}
+
+	// The glyph, a gap, the longest name, a gap, the metadata, a margin.
+	want := 2 + 2 + longestOf(names) + 2 + metaW + 1
+	if want < minBrowsePane {
+		want = minBrowsePane
+	}
+	max := w * maxBrowsePanePct / 100
+	if m := w - structureFloor - 3; m < max {
+		max = m
+	}
+	if want > max {
+		want = max
+	}
+	if want < minBrowsePane {
+		// A window too narrow for both gives the listing its floor and lets
+		// the structure pane take what is left.
+		want = minBrowsePane
+	}
+	l.left = want
+	return l
+}
+
+// shareRows divides the rows of the structure pane between the two trees —
+// what was detected, and what it would produce. Neither may disappear while
+// there is room for both: a heading over nothing says less than nothing.
+// Together they never ask for more rows than exist, because drawing past the
+// bottom of the pane writes over the key bar.
+func shareRows(rows, want1, want2 int) (int, int) {
+	if rows <= 0 {
+		return 0, 0
+	}
+	if want1 < 0 {
+		want1 = 0
+	}
+	if want2 < 0 {
+		want2 = 0
+	}
+	if want1+want2 <= rows {
+		return want1, want2
+	}
+	if want1 == 0 || want2 == 0 {
+		// Only one tree has anything to say; it gets the pane.
+		if want1 > rows {
+			want1 = rows
+		}
+		if want2 > rows {
+			want2 = rows
+		}
+		return want1, want2
+	}
+
+	n1 := rows / 2
+	if n1 < 1 {
+		n1 = 1
+	}
+	if n1 > want1 {
+		n1 = want1
+	}
+	n2 := rows - n1
+	if n2 > want2 {
+		n2 = want2
+		if n1 = rows - n2; n1 > want1 {
+			n1 = want1
+		}
+	}
+	if n2 < 1 && rows >= 2 {
+		n2 = 1
+		if n1 = rows - 1; n1 > want1 {
+			n1 = want1
+		}
+	}
+	if n1 < 0 {
+		n1 = 0
+	}
+	if n2 < 0 {
+		n2 = 0
+	}
+	return n1, n2
+}

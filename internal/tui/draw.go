@@ -30,6 +30,7 @@ func (a *App) draw() {
 	}
 
 	a.screen.Clear()
+	a.animating = false
 	w, h := a.screen.Size()
 	if w < 60 || h < 18 {
 		a.text(0, 0, w, stWarn, "The window is too small — 60x18 or more, please.")
@@ -44,8 +45,10 @@ func (a *App) draw() {
 	case statePlan:
 		a.drawPlan(w, h)
 	case stateConverting:
+		a.animating = true
 		a.drawConverting(w, h)
 	case stateDone:
+		a.animating = true
 		a.drawDone(w, h)
 	}
 	a.screen.Show()
@@ -108,43 +111,6 @@ func (a *App) text(x, y, maxX int, st tcell.Style, s string) int {
 func (a *App) tag(x, y, maxX int, c tcell.Color, label string) int {
 	x = a.text(x, y, maxX, tagStyle(c), " "+label+" ")
 	return a.text(x, y, maxX, stBase, " ")
-}
-
-// ── browse ───────────────────────────────────────────────────────────────────
-
-func (a *App) drawBrowse(w, h int) {
-	a.tag(1, 4, w, colVermilion, "OPEN")
-	a.text(9, 4, w, stBase, fitLeft(a.cwd, w-11))
-	a.hline(5, w)
-
-	top := 6
-	rows := h - top - 2
-	start := 0
-	if a.browseI >= rows {
-		start = a.browseI - rows + 1
-	}
-	for i := 0; i < rows && start+i < len(a.entries); i++ {
-		e := a.entries[start+i]
-		y := top + i
-		st := stBase
-		glyph, gst := "▸", stDim
-		if e.isCBZ {
-			glyph, gst = "▪", stBase.Foreground(colViolet)
-		}
-		if start+i == a.browseI {
-			st = stSelected
-			gst = stSelected
-			for x := 0; x < w; x++ {
-				a.screen.SetContent(x, y, ' ', nil, st)
-			}
-		}
-		a.text(2, y, w, gst, glyph)
-		a.text(4, y, w-2, st, fitRight(e.name, w-7))
-	}
-	if a.err != "" {
-		a.text(2, h-2, w, stWarn, "⚠ "+a.err)
-	}
-	a.keybar(h-1, w, []string{"↑↓ move", "→ enter", "← up", "~ home", "⏎ open", "q quit"})
 }
 
 // ── plan ─────────────────────────────────────────────────────────────────────

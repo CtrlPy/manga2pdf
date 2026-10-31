@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -35,6 +34,13 @@ type App struct {
 	cwd     string
 	entries []browseEntry
 	browseI int
+	// shown is entries after the filter — what the cursor actually moves
+	// through. filtering says the keyboard is editing the filter.
+	shown     []browseEntry
+	filter    string
+	filtering bool
+	// opening is a source the reader asked for before it had been described.
+	opening string
 
 	// plan
 	plan    *core.Plan
@@ -61,17 +67,17 @@ type App struct {
 	convErr  error
 
 	thumbs *thumbCache
+	// scans describes the folder under the cursor in the browser, and shapes
+	// says what is in each row of the listing. Both work off the event loop.
+	scans  *scanner
+	shapes *shapeCache
 	frame  int
-	err    string
+	// animating says the last frame had something moving in it, so the tick
+	// is worth a repaint. Everything else leaves the screen alone.
+	animating bool
+	err       string
 
 	needsDraw atomic.Bool
-}
-
-type browseEntry struct {
-	name  string
-	path  string
-	isDir bool
-	isCBZ bool
 }
 
 // Posted when background work needs the screen redrawn.
@@ -120,6 +126,10 @@ func RunWith(ctx context.Context, screen tcell.Screen, source string) error {
 
 	a := &App{screen: screen, profile: core.ProfileOriginal}
 	a.thumbs = newThumbCache(func() { a.requestDraw() })
+	a.scans = newScanner(ctx, func() { a.requestDraw() })
+	a.shapes = newShapeCache(func() { a.requestDraw() })
+	defer a.scans.close()
+	defer a.shapes.close()
 
 	if source != "" {
 		a.loadPlan(ctx, source)
@@ -164,8 +174,8 @@ func RunWith(ctx context.Context, screen tcell.Screen, source string) error {
 			// fall through to draw
 		case *tickEvent:
 			a.frame++
-			if a.state != stateConverting && a.state != stateDone {
-				continue // nothing is animating; skip the repaint
+			if !a.animating {
+				continue // nothing is moving; skip the repaint
 			}
 		case *progressEvent:
 			a.progress = ev.p
@@ -178,6 +188,7 @@ func RunWith(ctx context.Context, screen tcell.Screen, source string) error {
 				return nil
 			}
 		}
+		a.settle()
 		a.draw()
 	}
 }
@@ -203,7 +214,7 @@ func (a *App) onKey(ctx context.Context, ev *tcell.EventKey) bool {
 
 	switch a.state {
 	case stateBrowse:
-		return a.keyBrowse(ctx, ev)
+		return a.keyBrowse(ev)
 	case statePlan:
 		return a.keyPlan(ctx, ev)
 	case stateConverting:
@@ -224,36 +235,6 @@ func (a *App) onKey(ctx context.Context, ev *tcell.EventKey) bool {
 			a.result, a.convErr = nil, nil
 			a.reloadPlan(ctx)
 		}
-	}
-	return false
-}
-
-func (a *App) keyBrowse(ctx context.Context, ev *tcell.EventKey) bool {
-	switch ev.Key() {
-	case tcell.KeyUp:
-		a.browseI = clamp(a.browseI-1, 0, len(a.entries)-1)
-	case tcell.KeyDown:
-		a.browseI = clamp(a.browseI+1, 0, len(a.entries)-1)
-	case tcell.KeyLeft:
-		a.openDir(filepath.Dir(a.cwd))
-	case tcell.KeyRight, tcell.KeyEnter:
-		if a.browseI < len(a.entries) {
-			e := a.entries[a.browseI]
-			if e.isDir && ev.Key() == tcell.KeyRight {
-				a.openDir(e.path)
-			} else {
-				a.loadPlan(ctx, e.path)
-			}
-		}
-	case tcell.KeyEscape:
-		return true
-	}
-	switch ev.Rune() {
-	case 'q':
-		return true
-	case '~':
-		home, _ := os.UserHomeDir()
-		a.openDir(home)
 	}
 	return false
 }
@@ -379,40 +360,6 @@ func (a *App) keyConflict(ctx context.Context, ev *tcell.EventKey) {
 	case 'q':
 		a.conflicts = nil
 	}
-}
-
-func (a *App) openDir(dir string) {
-	if dir == "" {
-		dir = "."
-	}
-	items, err := os.ReadDir(dir)
-	if err != nil {
-		a.err = err.Error()
-		return
-	}
-	a.cwd, a.err, a.browseI = dir, "", 0
-	a.entries = a.entries[:0]
-	for _, it := range items {
-		if strings.HasPrefix(it.Name(), ".") {
-			continue
-		}
-		ext := strings.ToLower(filepath.Ext(it.Name()))
-		isCBZ := ext == ".cbz" || ext == ".zip"
-		if !it.IsDir() && !isCBZ {
-			continue
-		}
-		a.entries = append(a.entries, browseEntry{
-			name: it.Name(), path: filepath.Join(dir, it.Name()),
-			isDir: it.IsDir(), isCBZ: isCBZ,
-		})
-	}
-	sort.Slice(a.entries, func(i, j int) bool {
-		if a.entries[i].isDir != a.entries[j].isDir {
-			return a.entries[i].isDir
-		}
-		return core.NaturalLess(a.entries[i].name, a.entries[j].name)
-	})
-	a.state = stateBrowse
 }
 
 func (a *App) loadPlan(ctx context.Context, src string) {

@@ -107,19 +107,30 @@ var drawn chan struct{}
 
 func waitFor(t *testing.T, sim tcell.SimulationScreen, want string) string {
 	t.Helper()
+	return waitForAny(t, sim, want)
+}
+
+// waitForAny waits until the screen shows one of several things. Work that
+// happens off the event loop — describing a folder — settles into more than
+// one outcome, and a test that can only wait for the happy one times out on
+// the others.
+func waitForAny(t *testing.T, sim tcell.SimulationScreen, wants ...string) string {
+	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
 	var last string
 	for time.Now().Before(deadline) {
 		select {
 		case <-drawn:
-		case <-time.After(100 * time.Millisecond):
+		case <-time.After(20 * time.Millisecond):
 		}
 		last = screenText(sim)
-		if strings.Contains(last, want) {
-			return last
+		for _, want := range wants {
+			if strings.Contains(last, want) {
+				return last
+			}
 		}
 	}
-	t.Errorf("screen never showed %q; last state:\n%s", want, last)
+	t.Errorf("screen never showed any of %q; last state:\n%s", wants, last)
 	return last
 }
 

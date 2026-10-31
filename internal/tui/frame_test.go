@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -211,5 +213,202 @@ func TestTheSmallestSupportedTerminalStillWorks(t *testing.T) {
 		if w := runewidth.StringWidth(line); w > 60 {
 			t.Errorf("line %d is %d columns at 60x18: %q", i+1, w, line)
 		}
+	}
+}
+
+// realisticLibrary builds the shape a reader actually has on disk: a series of
+// volumes made of chapters, two flat volumes that differ in one character, an
+// archive, and a folder with nothing convertible in it.
+func realisticLibrary(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	for v := 1; v <= 3; v++ {
+		for c := 1; c <= 2; c++ {
+			for p := 1; p <= 3; p++ {
+				writePage(t, filepath.Join(root, "Berserk, the Black Swordsman",
+					fmt.Sprintf("Vol%02d", v), fmt.Sprintf("Ch%03d", (v-1)*2+c),
+					fmt.Sprintf("%03d.jpg", p)))
+			}
+		}
+	}
+	for _, vol := range []string{"Yokohama Kaidashi Kikou v01", "Yokohama Kaidashi Kikou v02"} {
+		for p := 1; p <= 4; p++ {
+			writePage(t, filepath.Join(root, vol, fmt.Sprintf("%03d.jpg", p)))
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(root, "notes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "notes", "read me.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+// openBrowser starts the interface in a library folder and waits for the
+// listing. A source argument would open the plan instead.
+func openBrowser(t *testing.T, w, h int) (tcell.SimulationScreen, func()) {
+	t.Helper()
+	t.Chdir(realisticLibrary(t))
+	sim, stop := runUI(t, "", w, h)
+	waitFor(t, sim, "BROWSE")
+	return sim, stop
+}
+
+// The rule above the key bar is the bottom of the frame. Anything drawn on it
+// is something that has overrun its pane — and whatever overran it has also
+// landed on the keys below.
+func TestNothingOverrunsTheBottomOfThePanes(t *testing.T) {
+	for _, size := range append([]struct {
+		name string
+		w, h int
+	}{{"60x18", 60, 18}}, frameSizes...) {
+		t.Run(size.name, func(t *testing.T) {
+			sim, stop := openBrowser(t, size.w, size.h)
+			defer stop()
+
+			// Rest on each row in turn: the structure pane is only as tall as
+			// what the row under the cursor turns out to hold.
+			for i := 0; i < 5; i++ {
+				screen := waitForAny(t, sim, "WILL PRODUCE", "no images here")
+				rows := lines(screen)
+				if len(rows) < size.h {
+					t.Fatalf("screen is %d rows, want %d", len(rows), size.h)
+				}
+				rule := strings.TrimRight(rows[size.h-2], " ")
+				if strings.Trim(rule, "─") != "" {
+					t.Errorf("row %d of %d is not the frame rule: %q", size.h-1, size.h, rule)
+				}
+				if !strings.Contains(rows[size.h-1], "q quit") {
+					t.Errorf("the key bar lost its way out: %q", rows[size.h-1])
+				}
+				sim.InjectKey(tcell.KeyDown, 0, tcell.ModNone)
+			}
+		})
+	}
+}
+
+// Two volumes of the same release sit next to a folder that has nothing to do
+// with either. Shortening must still leave them as two different rows.
+func TestTheListingKeepsItsVolumesApart(t *testing.T) {
+	for _, size := range []struct {
+		name string
+		w, h int
+	}{{"60x18", 60, 18}, {"80x24", 80, 24}, {"115x32", 115, 32}} {
+		t.Run(size.name, func(t *testing.T) {
+			sim, stop := openBrowser(t, size.w, size.h)
+			defer stop()
+			screen := waitFor(t, sim, "BROWSE")
+
+			var rows []string
+			for _, line := range lines(screen) {
+				if i := strings.Index(line, "▸ "); i >= 0 && strings.Contains(line, "ohama") ||
+					strings.Contains(line, "▸ …") {
+					rows = append(rows, strings.TrimSpace(line))
+				}
+			}
+			seen := map[string]bool{}
+			for _, r := range rows {
+				if seen[r] {
+					t.Errorf("two rows of the listing read the same: %q\n%s", r, screen)
+				}
+				seen[r] = true
+			}
+		})
+	}
+}
+
+// What the browser says it found has to be what is there.
+func TestTheBrowserDescribesWhatIsUnderTheCursor(t *testing.T) {
+	sim, stop := openBrowser(t, 115, 32)
+	defer stop()
+
+	screen := waitFor(t, sim, "WILL PRODUCE")
+	for _, want := range []string{"BROWSE", "DETECTED STRUCTURE", "WILL PRODUCE", "Vol01", "Ch001"} {
+		if !strings.Contains(screen, want) {
+			t.Errorf("the browser is missing %q:\n%s", want, screen)
+		}
+	}
+	if !strings.Contains(screen, "3 volumes") {
+		t.Errorf("the series was not counted:\n%s", screen)
+	}
+	if !strings.Contains(screen, ".pdf") {
+		t.Errorf("nothing was said about what would be produced:\n%s", screen)
+	}
+}
+
+// A folder with nothing convertible in it says so, rather than showing an
+// empty tree or the previous folder's.
+func TestAFolderWithNothingInItSaysSo(t *testing.T) {
+	sim, stop := openBrowser(t, 115, 32)
+	defer stop()
+	waitFor(t, sim, "WILL PRODUCE")
+
+	sim.InjectKey(tcell.KeyDown, 0, tcell.ModNone) // notes
+	screen := waitFor(t, sim, "no images here")
+	if strings.Contains(screen, "WILL PRODUCE") {
+		t.Errorf("a folder with nothing in it still promised files:\n%s", screen)
+	}
+}
+
+// The filter narrows the listing and says how much it is hiding.
+func TestTheFilterNarrowsTheListing(t *testing.T) {
+	sim, stop := openBrowser(t, 115, 32)
+	defer stop()
+	waitFor(t, sim, "BROWSE")
+
+	sim.InjectKey(tcell.KeyRune, '/', tcell.ModNone)
+	for _, r := range "ohama" {
+		sim.InjectKey(tcell.KeyRune, r, tcell.ModNone)
+	}
+	screen := waitFor(t, sim, "of 4 shown")
+	if strings.Contains(screen, "Berserk") && !strings.Contains(screen, "DETECTED") {
+		t.Errorf("the filter did not hide the other folders:\n%s", screen)
+	}
+	if !strings.Contains(screen, "2 of 4 shown") {
+		t.Errorf("the listing did not say what it was hiding:\n%s", screen)
+	}
+
+	// Escape puts the whole listing back.
+	sim.InjectKey(tcell.KeyEscape, 0, tcell.ModNone)
+	screen = waitFor(t, sim, "4 items")
+	if !strings.Contains(screen, "Berserk") {
+		t.Errorf("escape did not clear the filter:\n%s", screen)
+	}
+}
+
+// Opening a source the browser has not finished describing must still open
+// it. The interface waits where the waiting is already visible rather than
+// freezing on the keystroke.
+func TestOpeningASourceBeforeItHasBeenDescribedStillWorks(t *testing.T) {
+	t.Chdir(realisticLibrary(t))
+	sim, stop := runUI(t, "", 115, 32)
+	defer stop()
+
+	// No pause: the cursor has not rested long enough for the walk to have
+	// started, let alone finished.
+	sim.InjectKey(tcell.KeyEnter, 0, tcell.ModNone)
+	screen := waitFor(t, sim, "VOLUMES")
+	if !strings.Contains(screen, "Vol01") {
+		t.Errorf("the plan is not the one that was opened:\n%s", screen)
+	}
+}
+
+// Opening a source is opening the one under the cursor. Moving on before the
+// folder has been described abandons the open rather than landing somewhere
+// else a moment later.
+func TestMovingOnAbandonsAnOpenThatHasNotHappenedYet(t *testing.T) {
+	t.Chdir(realisticLibrary(t))
+	sim, stop := runUI(t, "", 115, 32)
+	defer stop()
+	waitFor(t, sim, "BROWSE")
+
+	sim.InjectKey(tcell.KeyEnter, 0, tcell.ModNone)
+	sim.InjectKey(tcell.KeyDown, 0, tcell.ModNone)
+
+	// The browser stays, and describes where the cursor now is.
+	screen := waitForAny(t, sim, "no images here")
+	if strings.Contains(screen, "VOLUMES") {
+		t.Errorf("the abandoned open happened anyway:\n%s", screen)
 	}
 }
