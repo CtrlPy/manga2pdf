@@ -732,3 +732,97 @@ New and recorded rather than fixed:
   pages are released as they enter the document — but removing the term
   entirely would mean streaming into a PDF writer that does not keep the
   document in memory, which pdfcpu is not.
+
+---
+
+## 14. Phase B — functional UX
+
+Six screens, built in order. B0 (the adaptive frame) and B1 (the source
+browser) have shipped; B2–B6 have not.
+
+### 14.1 B0 — the frame adapts to the terminal and to real names
+
+Two defects that had been there from the first draft, both found by running
+the interface rather than by a test:
+
+- **Every width was counted in bytes.** That puts a truncation boundary
+  through the middle of a character, and draws a pane at half the width a CJK
+  name actually occupies. All measurement now goes through
+  `runewidth.StringWidth` (`internal/tui/layout.go`), and the cursor in
+  `App.text` advances by the width of what was drawn.
+- **Truncating the tail made volumes indistinguishable.**
+  `omoide_emanon_part1_[kumo]` and `omoide_emanon_part2_[kumo]` rendered as
+  the same row, which makes the list unusable for the one thing it is for.
+
+The geometry is computed per repaint from the terminal size and from what is
+being shown (`planLayout`, `browseLayout`): the left pane asks for the width
+its longest name and largest count need, clamped by a floor, a share of the
+window, and what the right pane must keep. The thumbnail is the largest ladder
+entry that still fills the grid. The key bar drops hints that do not fit but
+never the way out.
+
+Verified live at 60x18, 80x24, 115x32 and 200x50, and in tests through the
+simulation screen at the same sizes.
+
+### 14.2 B1 — the source browser
+
+Two panes: the listing, and what was found inside the row under the cursor —
+`DETECTED STRUCTURE` and `WILL PRODUCE`, as in the concept.
+
+**Nothing on the screen waits on the disk.** Describing a folder means
+walking it, which is anything from instant to seconds on a network share, so
+it happens off the event loop under rules `internal/tui/scanner.go` exists to
+keep:
+
+| rule | how |
+|---|---|
+| moving the cursor returns at once | `look` only reads what is already known and schedules the rest |
+| passing through a listing starts nothing | a 120 ms rest, restarted on each move; key auto-repeat delivers rows every ~30 ms |
+| one walk at a time | a single worker owns the walking — a property of the shape, not of the timing |
+| an abandoned walk stops | its context is cancelled when the cursor leaves; `core.Scan` notices between directories |
+| a late answer is thrown away | a sequence number retires it; filing it would caption the wrong folder |
+| answers go out of date | 30 s, because what the pane shows is what the next screen converts |
+| memory is bounded | at most 64 plans, oldest dropped |
+
+The 30-second lifetime is the one that matters for correctness rather than
+for feel. `Enter` **takes over** the description the browser already built
+instead of walking the folder again, so a stale description would convert a
+volume as it was — missing pages that arrived since. The cache exists so that
+moving down a listing and back up does not walk the same folders twice, and
+that happens in seconds.
+
+`Enter` on a folder that has not been described yet does not scan on the event
+loop. The open is remembered, the browser stays put showing the spinner it was
+already showing, and the transition happens when the answer lands. Moving on
+abandons it.
+
+**The listing's metadata column is one directory read per visible row**
+(`internal/tui/shapes.go`), never a walk: folders, or pages, or an archive's
+size. Only the rows about to be drawn are asked about, so a folder of a
+thousand entries costs what the few dozen on screen cost.
+
+**New in core**, because the browser must not keep its own idea of these:
+
+- `Volume.Chapters()` — the sub-folders the pages came from, in reading order.
+- `Volume.Unreadable()` — pages that cannot become a PDF page. A zero-byte
+  file is the case that happens: an interrupted download. The structure tree
+  marks the volume `⚠` and the produced tree says `1 page skipped`, and the
+  page count under `WILL PRODUCE` is what the file will hold, not what the
+  folder holds.
+- `core.IsPage`, `core.IsArchive` — so the browser and the converter cannot
+  disagree about what counts as a page.
+
+**Name shortening now compares each name with the one most like it**
+(`distinguishing` in `layout.go`) rather than with all of them at once. A
+listing holds `notes` beside two volumes that differ in their last character;
+a rule about what every name shares gives up the moment one unrelated name
+joins the list, and both volumes render as the same row again.
+
+Known and deliberate:
+
+- The size under `WILL PRODUCE` is the **source** size, labelled as such in
+  the column legend. The output size is not knowable before converting, and a
+  figure derived from a measured ratio would be a guess presented as a fact.
+- Unreadable is a structural test — a zero-byte file — not a decode. Scanning
+  reads directory metadata only; opening every page to find out whether it
+  decodes would cost as much as converting.
