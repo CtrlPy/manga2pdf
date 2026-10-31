@@ -374,6 +374,25 @@ func convertVolume(ctx context.Context, vol Volume, dst string, opts Options, on
 	return vr, nil
 }
 
+// ReadPage returns one page's bytes, from disk or from inside its archive.
+//
+// A front end showing a page to the reader uses this rather than opening the
+// file itself, so that knowing how a page is stored stays in one place — and
+// so that the same limit on how much a crafted archive can make us allocate
+// applies to looking at a page as to converting it.
+//
+// It opens the archive for the one page, which converting does not: a
+// conversion reads a whole volume in order, while a preview reads whatever
+// the reader is looking at, one page at a time and at human speed.
+func ReadPage(p Page) ([]byte, error) {
+	r, err := openVolume(Volume{Pages: []Page{p}})
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	return r.read(p)
+}
+
 // volumeReader hands back a page's bytes, whether it lives on disk or inside
 // an archive. An archive is opened once per volume rather than once per page.
 type volumeReader struct {
