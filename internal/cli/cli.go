@@ -23,8 +23,11 @@ const usage = `manga2pdf — convert manga folders and .cbz archives into PDFs
 Usage:
   manga2pdf [options] <folder or .cbz>
   manga2pdf                        start the interactive interface
+  manga2pdf --tui <folder or .cbz> start it on that source
 
 Options:
+      --tui            open the interface instead of converting; the quality
+                       and the output folder are then chosen on screen
   -p, --profile NAME   original (default), balanced, or compact
   -o, --output DIR     where to write the PDFs (default: <source>-PDF)
   -f, --force          replace PDFs that already exist
@@ -58,6 +61,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		force       bool
 		names       string
 		quiet       bool
+		useTUI      bool
 		showVersion bool
 		showHelp    bool
 	)
@@ -70,6 +74,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&names, "names", "profile", "")
 	fs.BoolVar(&quiet, "quiet", false, "")
 	fs.BoolVar(&quiet, "q", false, "")
+	fs.BoolVar(&useTUI, "tui", false, "")
 	fs.BoolVar(&showVersion, "version", false, "")
 	fs.BoolVar(&showVersion, "V", false, "")
 	fs.BoolVar(&showHelp, "help", false, "")
@@ -89,20 +94,25 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 
 	rest := fs.Args()
-	if len(rest) == 0 {
-		// No source: open the interactive interface. The compatibility
-		// wrapper still rejects a bare invocation itself, so the original
-		// command line is unaffected.
+	if len(rest) > 1 {
+		fmt.Fprintf(stderr, "manga2pdf: expected one source, got %d\n", len(rest))
+		return 1
+	}
+	if useTUI || len(rest) == 0 {
+		// The interface, either where the terminal is or on the source it was
+		// given. A source on its own still converts — that is the original
+		// tool's whole behaviour, and the compatibility wrapper rejects a bare
+		// invocation itself, so the original command line is unaffected.
+		source := ""
+		if len(rest) == 1 {
+			source = rest[0]
+		}
 		tui.SetVersion(Version)
-		if err := tui.Run(ctx, ""); err != nil {
+		if err := tui.Run(ctx, source); err != nil {
 			fmt.Fprintf(stderr, "manga2pdf: %v\n\n%s", err, usage)
 			return 1
 		}
 		return 0
-	}
-	if len(rest) > 1 {
-		fmt.Fprintf(stderr, "manga2pdf: expected one source, got %d\n", len(rest))
-		return 1
 	}
 
 	prof, ok := core.ParseProfile(profile)

@@ -29,10 +29,12 @@ binaries have no dynamic dependencies at all.
 manga2pdf                          # interactive interface
 manga2pdf ~/Manga/Berserk          # convert straight away
 manga2pdf -p compact ~/Manga/Akira # smaller output
+manga2pdf --tui ~/Manga/Berserk    # the interface, opened on that source
 ```
 
 | option | |
 |---|---|
+| `--tui` | open the interface instead of converting |
 | `-p, --profile` | `original` (default), `balanced`, `compact` |
 | `-o, --output` | where the PDFs go (default: `<source>-PDF`) |
 | `-f, --force` | replace PDFs that already exist |
@@ -41,9 +43,23 @@ manga2pdf -p compact ~/Manga/Akira # smaller output
 
 Run it with no arguments for the terminal interface: pick a folder, see what
 would be produced, choose which volumes and how hard to compress, convert.
+With `--tui` it opens on the source you name instead of where you are.
 
-`↑↓` move · `space` select a volume · `a` all · `→` pages · `1 2 3` quality ·
-`o` output folder · `⏎` convert · `q` quit
+`↑↓` move · `space` select a volume · `a` all · `→` pages · `p` preview ·
+`1 2 3` quality · `o` output folder · `⏎` convert · `q` quit
+
+### Looking at a page first
+
+`p` opens one page as large as the terminal can show it — `←→` turns the
+pages, `+` and `-` zoom, `esc` goes back. It is there to answer one question:
+whether the lettering is still readable at the quality you have chosen. So the
+page is shown exactly as it is, with no contrast stretching to flatter it.
+
+How it is drawn depends on what your terminal can do, and the screen says
+which: kitty graphics, iTerm2 inline images, sixel, or Unicode blocks. The
+last of those needs nothing from the terminal at all and is what you get over
+ssh, inside tmux and anywhere else; `t` cycles through whatever is available
+if you would rather choose.
 
 The output folder is edited on its own row — `tab` completes an existing path,
 `^w` goes up a level — and the row says whether it can be written to before
