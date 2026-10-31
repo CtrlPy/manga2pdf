@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // Page is a single image destined to become one PDF page.
@@ -134,6 +135,55 @@ type Plan struct {
 	Names NameStyle
 	// Volumes are in reading order.
 	Volumes []Volume
+	// watched is what the scan read, so the plan can tell whether the source
+	// has changed under it since. See Stale.
+	watched []watch
+}
+
+// watch is one thing the scan looked at and the state it was in.
+type watch struct {
+	path string
+	mod  time.Time
+	// size is only meaningful for a file; a directory's size says nothing.
+	size int64
+	dir  bool
+}
+
+// Stale reports whether the source has changed since the plan was made.
+//
+// A plan is shown before it is converted, and a front end may hold one while
+// the reader reads it. A download finishing in between is the ordinary case,
+// and converting the volume as it was would leave the new pages out silently —
+// the one failure a reader cannot work around.
+//
+// What is checked is the modification time of every directory the scan read,
+// and for an archive the archive itself. A directory's time changes whenever a
+// name inside it is added, removed or renamed, which is exactly when the set of
+// pages changes. A page rewritten in place is not a change this has to catch:
+// the page list is the same, and the converter reads the file when it converts
+// it, not when the plan was made.
+//
+// The cost is one stat per directory the scan already walked, so it is small
+// beside the walk it is checking.
+func (p *Plan) Stale() bool {
+	for _, w := range p.watched {
+		info, err := os.Stat(w.path)
+		if err != nil {
+			return true // it has gone away, which is as changed as it gets
+		}
+		if info.IsDir() != w.dir || !info.ModTime().Equal(w.mod) {
+			return true
+		}
+		if !w.dir && info.Size() != w.size {
+			return true
+		}
+	}
+	return false
+}
+
+// watchOf describes something the scan read.
+func watchOf(path string, info os.FileInfo) watch {
+	return watch{path: path, mod: info.ModTime(), size: info.Size(), dir: info.IsDir()}
 }
 
 // OutputPath is the file a volume would be written to at the given quality.

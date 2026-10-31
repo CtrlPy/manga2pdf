@@ -29,6 +29,7 @@ var imageExts = map[string]bool{
 var archiveExts = map[string]bool{".cbz": true, ".zip": true}
 
 func isImageExt(ext string) bool   { return imageExts[strings.ToLower(ext)] }
+func isArchiveExt(ext string) bool { return archiveExts[strings.ToLower(ext)] }
 
 // IsPage reports whether a file name is one of the image formats that can
 // become a PDF page. A front end describing a folder before it is scanned asks
@@ -38,7 +39,6 @@ func IsPage(name string) bool { return isImageExt(filepath.Ext(name)) }
 
 // IsArchive reports whether a file name is an archive of pages.
 func IsArchive(name string) bool { return isArchiveExt(filepath.Ext(name)) }
-func isArchiveExt(ext string) bool { return archiveExts[strings.ToLower(ext)] }
 
 // isHidden reports whether a directory entry should be skipped as metadata
 // rather than content — dotfiles, and macOS resource-fork companions.
@@ -80,6 +80,7 @@ func Scan(ctx context.Context, src string) (*Plan, error) {
 			return nil, err
 		}
 		plan.Volumes = []Volume{v}
+		plan.watched = append(plan.watched, watchOf(src, info))
 		return finish(plan)
 	}
 
@@ -103,10 +104,11 @@ func Scan(ctx context.Context, src string) (*Plan, error) {
 			return nil, err
 		}
 		root := filepath.Join(src, name)
-		pages, err := collectPages(ctx, root, false)
+		pages, seen, err := collectPages(ctx, root, false)
 		if err != nil {
 			return nil, err
 		}
+		plan.watched = append(plan.watched, seen...)
 		if len(pages) == 0 {
 			continue // a folder with no pages would only produce an empty PDF
 		}
@@ -128,10 +130,11 @@ func Scan(ctx context.Context, src string) (*Plan, error) {
 	// they start unselected: a volume made of leftovers is offered, never
 	// assumed. The rule is structural rather than a guess at file names, which
 	// manga pages are free to share.
-	rootPages, err := collectPages(ctx, src, true)
+	rootPages, seen, err := collectPages(ctx, src, true)
 	if err != nil {
 		return nil, err
 	}
+	plan.watched = append(plan.watched, seen...)
 	if len(rootPages) > 0 {
 		shallow := len(subdirs) > 0
 		plan.Volumes = append(plan.Volumes, Volume{
@@ -156,8 +159,14 @@ func finish(plan *Plan) (*Plan, error) {
 // collectPages gathers image files under root in reading order. With shallow
 // set, only files directly in root are taken, leaving subfolders to the volumes
 // that own them.
-func collectPages(ctx context.Context, root string, shallow bool) ([]Page, error) {
+//
+// It also returns every directory it read. A directory's modification time
+// changes whenever a name inside it appears or disappears, so that list is
+// what lets the finished plan tell whether the pages it describes are still
+// the pages that are there — see Plan.Stale.
+func collectPages(ctx context.Context, root string, shallow bool) ([]Page, []watch, error) {
 	var pages []Page
+	var seen []watch
 
 	walk := func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -167,11 +176,13 @@ func collectPages(ctx context.Context, root string, shallow bool) ([]Page, error
 			return err
 		}
 		if d.IsDir() {
-			if p == root {
-				return nil
-			}
-			if shallow || isHidden(d.Name()) {
+			// The root is taken as given — a source the user named explicitly
+			// is scanned even if its own name starts with a dot.
+			if p != root && (shallow || isHidden(d.Name())) {
 				return fs.SkipDir
+			}
+			if info, statErr := d.Info(); statErr == nil {
+				seen = append(seen, watchOf(p, info))
 			}
 			return nil
 		}
@@ -191,10 +202,10 @@ func collectPages(ctx context.Context, root string, shallow bool) ([]Page, error
 	}
 
 	if err := filepath.WalkDir(root, walk); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	sort.Slice(pages, func(i, j int) bool { return NaturalLess(pages[i].Rel, pages[j].Rel) })
-	return pages, nil
+	return pages, seen, nil
 }
 
 // scanArchive reads a .cbz index. Entry names are normalised and checked so a
