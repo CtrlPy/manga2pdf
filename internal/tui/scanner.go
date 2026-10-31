@@ -22,8 +22,9 @@ import (
 //     wrong turn into a huge folder does not keep a core busy;
 //   - an answer that arrives after the cursor has moved is thrown away rather
 //     than shown, because it describes somewhere else;
-//   - an answer stops being trusted once it is old, because what the browser
-//     shows is also what gets converted;
+//   - an answer stops being trusted once it is old, and never at all once the
+//     source has changed under it, because what the browser shows is also what
+//     gets converted;
 //   - what is remembered is bounded.
 //
 // One walk at a time is a property of the shape rather than of the timing:
@@ -95,13 +96,15 @@ const maxRemembered = 64
 // deliberate stop is answered straight away.
 const scanRest = 120 * time.Millisecond
 
-// scanFresh is how long an answer is trusted. The cache is there so that
+// scanFresh is how long an answer is shown for. The cache is there so that
 // moving down a listing and back up again does not walk the same folders
 // twice, and that happens in seconds — half a minute covers it completely.
-// Past that the folder is walked again, because what the pane shows is what
-// the next screen converts: a description old enough for a download to have
-// finished behind it would convert the volume as it was, missing the pages
-// that arrived since.
+// Past that the folder is walked again so the pane is describing the disk
+// rather than a memory of it.
+//
+// This is about what is on screen. What is converted is guarded by the plan
+// itself: adopt refuses one whose source has changed, however recently it was
+// made. A lifetime alone would only have bounded the mistake.
 const scanFresh = 30 * time.Second
 
 func newScanner(base context.Context, notify func()) *scanner {
@@ -164,18 +167,25 @@ func (s *scanner) look(path string) scanned {
 // being shared: the plan screen edits what it is given — which volumes are
 // ticked, where the PDFs go — and the browser must not be left holding the
 // same structure.
+//
+// It refuses a plan whose source has changed since it was made. That is the
+// guarantee that matters here: what the browser hands over is what gets
+// converted, so a volume that grew while it was being looked at must be
+// described again rather than converted as it was. Forgetting it makes the
+// next look walk the folder, and the open completes on the new answer.
 func (s *scanner) adopt(path string) *core.Plan {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.stale(path) {
-		s.forget(path)
-		if s.want == path {
-			s.want = ""
-		}
-		return nil
-	}
 	got, ok := s.done[path]
-	if !ok || got.state != scanReady || got.plan == nil {
+	fresh := ok && got.state == scanReady && got.plan != nil &&
+		!s.stale(path) && !got.plan.Stale()
+	if !fresh {
+		if ok {
+			s.forget(path)
+			if s.want == path {
+				s.want = ""
+			}
+		}
 		return nil
 	}
 	s.forget(path)

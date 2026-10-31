@@ -412,3 +412,61 @@ func TestMovingOnAbandonsAnOpenThatHasNotHappenedYet(t *testing.T) {
 		t.Errorf("the abandoned open happened anyway:\n%s", screen)
 	}
 }
+
+// The browser hands the plan it built to the screen that converts it. A volume
+// that grew while it was being looked at must therefore be described again,
+// not converted as it was: a page left out of a PDF is the one mistake the
+// reader cannot work around.
+func TestAVolumeThatGrewWhileItWasOnScreenIsNotConvertedAsItWas(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(root, "Vol01")
+	for i := 1; i <= 3; i++ {
+		writePage(t, filepath.Join(src, fmt.Sprintf("%03d.jpg", i)))
+	}
+	t.Chdir(root)
+
+	sim, stop := runUI(t, "", 115, 32)
+	defer stop()
+	// Wait for the folder to have been described, not merely counted: the
+	// listing's own metadata column lands before the walk does.
+	described := waitFor(t, sim, "WILL PRODUCE")
+	if !strings.Contains(described, "3 pages") {
+		t.Fatalf("the pane did not describe the volume before it grew:\n%s", described)
+	}
+
+	// The rest of the download lands while the reader is reading the pane.
+	for i := 4; i <= 6; i++ {
+		writePage(t, filepath.Join(src, fmt.Sprintf("%03d.jpg", i)))
+	}
+
+	sim.InjectKey(tcell.KeyEnter, 0, tcell.ModNone)
+	screen := waitFor(t, sim, "VOLUMES")
+	if !strings.Contains(screen, "6 pages") {
+		t.Errorf("the plan was converted from a stale description:\n%s", screen)
+	}
+	if strings.Contains(screen, "3 pages") {
+		t.Errorf("the plan still shows the page count from before:\n%s", screen)
+	}
+}
+
+// And the same guarantee from the other side: a description that is still
+// true is taken over rather than rebuilt, which is what makes opening a large
+// volume immediate.
+func TestADescriptionThatIsStillTrueIsNotRebuilt(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(root, "Vol01")
+	for i := 1; i <= 3; i++ {
+		writePage(t, filepath.Join(src, fmt.Sprintf("%03d.jpg", i)))
+	}
+	t.Chdir(root)
+
+	sim, stop := runUI(t, "", 115, 32)
+	defer stop()
+	waitFor(t, sim, "WILL PRODUCE")
+
+	sim.InjectKey(tcell.KeyEnter, 0, tcell.ModNone)
+	screen := waitFor(t, sim, "VOLUMES")
+	if !strings.Contains(screen, "3 pages") {
+		t.Errorf("the plan does not describe the volume that was opened:\n%s", screen)
+	}
+}
