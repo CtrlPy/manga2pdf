@@ -163,3 +163,48 @@ func TestUnrelatedNamesKeepTheirBeginnings(t *testing.T) {
 		t.Errorf("got %q, want it to start with Berserk", got)
 	}
 }
+
+// A listing holds names that have nothing to do with each other next to names
+// that differ only in their last character. Shortening has to keep each one
+// distinct from the others it is actually beside — a rule about the whole list
+// at once gives up as soon as one unrelated name joins it.
+func TestNamesStayDistinctAmongUnrelatedNeighbours(t *testing.T) {
+	names := []string{
+		"Berserk, the Black Swordsman",
+		"notes",
+		"Yokohama Kaidashi Kikou v01",
+		"Yokohama Kaidashi Kikou v02",
+		"Hoshi no Koe [raw].cbz",
+	}
+	fit := nameFitter(names)
+	for _, width := range []int{8, 11, 14, 20, 27} {
+		a := fit("Yokohama Kaidashi Kikou v01", width)
+		b := fit("Yokohama Kaidashi Kikou v02", width)
+		if a == b {
+			t.Errorf("at %d columns both volumes read %q", width, a)
+		}
+		if cols(a) > width || cols(b) > width {
+			t.Errorf("at %d columns the names are %d and %d wide", width, cols(a), cols(b))
+		}
+		// A name with nothing in common with the rest keeps its beginning,
+		// which is what identifies it.
+		if got := fit("Berserk, the Black Swordsman", width); width >= 4 &&
+			!strings.HasPrefix(got, "B") {
+			t.Errorf("at %d columns an unrelated name reads %q", width, got)
+		}
+	}
+}
+
+// One name being the beginning of another is the case that has no
+// distinguishing middle at all; it must still come back something readable.
+func TestANameThatIsThePrefixOfAnotherStillFits(t *testing.T) {
+	names := []string{"Vol1", "Vol10", "Vol100"}
+	fit := nameFitter(names)
+	for _, n := range names {
+		for width := 1; width <= 8; width++ {
+			if got := fit(n, width); cols(got) > width {
+				t.Errorf("fit(%q, %d) = %q, %d columns", n, width, got, cols(got))
+			}
+		}
+	}
+}

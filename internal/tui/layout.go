@@ -15,6 +15,17 @@ import (
 // cols is the number of terminal columns a string occupies.
 func cols(s string) int { return runewidth.StringWidth(s) }
 
+// longestOf is the width of the widest of these strings, in columns.
+func longestOf(names []string) int {
+	longest := 0
+	for _, n := range names {
+		if c := cols(n); c > longest {
+			longest = c
+		}
+	}
+	return longest
+}
+
 // fitRight keeps the beginning of a string — the right choice when what
 // follows is less important than what starts it, as in a heading.
 func fitRight(s string, n int) string {
@@ -173,62 +184,80 @@ func fitAround(s string, from, to, n int) string {
 	return out
 }
 
-// commonAffix reports how many leading and trailing runes every name shares.
-// What is left between them is what tells one volume from another, and it is
-// the part that must survive being shortened — a release names its volumes
-// omoide_emanon_part1_[kumo] and omoide_emanon_part2_[kumo], where the one
-// character that matters sits in the middle.
-func commonAffix(names []string) (prefix, suffix int) {
-	if len(names) < 2 {
-		return 0, 0
-	}
+// distinguishing works out, for each name, which part of it tells it apart
+// from the others it is listed beside. That part is what has to survive being
+// shortened: a release names its volumes omoide_emanon_part1_[kumo] and
+// omoide_emanon_part2_[kumo], and cutting the tail prints the same name twice.
+//
+// The comparison is against the most similar other name rather than against
+// all of them at once. A listing holds a folder called notes next to two that
+// differ only in their last character, and a rule about what every name shares
+// gives up the moment one unrelated name joins the list.
+func distinguishing(names []string) [][2]int {
 	rs := make([][]rune, len(names))
-	shortest := -1
 	for i, n := range names {
 		rs[i] = []rune(n)
-		if shortest < 0 || len(rs[i]) < shortest {
-			shortest = len(rs[i])
-		}
 	}
-	for prefix < shortest {
-		c := rs[0][prefix]
-		same := true
-		for _, r := range rs[1:] {
-			if r[prefix] != c {
-				same = false
-				break
+	out := make([][2]int, len(names))
+	for i := range rs {
+		prefix, suffix := 0, 0
+		for j := range rs {
+			if i == j || string(rs[i]) == string(rs[j]) {
+				continue
+			}
+			if p := commonHead(rs[i], rs[j]); p > prefix {
+				prefix = p
+			}
+			if s := commonTail(rs[i], rs[j]); s > suffix {
+				suffix = s
 			}
 		}
-		if !same {
-			break
+		from, to := prefix, len(rs[i])-suffix
+		if from >= to {
+			// One name is the beginning of another, or what they share from
+			// each end meets in the middle. There is no distinguishing part to
+			// protect, so the whole name is the answer.
+			from, to = 0, len(rs[i])
 		}
-		prefix++
+		out[i] = [2]int{from, to}
 	}
-	for suffix < shortest-prefix {
-		c := rs[0][len(rs[0])-1-suffix]
-		same := true
-		for _, r := range rs[1:] {
-			if r[len(r)-1-suffix] != c {
-				same = false
-				break
-			}
-		}
-		if !same {
-			break
-		}
-		suffix++
+	return out
+}
+
+func commonHead(a, b []rune) int {
+	n := 0
+	for n < len(a) && n < len(b) && a[n] == b[n] {
+		n++
 	}
-	return prefix, suffix
+	return n
+}
+
+func commonTail(a, b []rune) int {
+	n := 0
+	for n < len(a) && n < len(b) && a[len(a)-1-n] == b[len(b)-1-n] {
+		n++
+	}
+	return n
 }
 
 // nameFitter returns a function that shortens any one of these names to a
 // width while keeping what distinguishes it from the others.
 func nameFitter(names []string) func(string, int) string {
-	prefix, suffix := commonAffix(names)
+	spans := distinguishing(names)
+	byName := make(map[string][2]int, len(names))
+	for i, n := range names {
+		if _, seen := byName[n]; !seen {
+			byName[n] = spans[i]
+		}
+	}
 	return func(s string, n int) string {
+		sp, ok := byName[s]
+		if !ok {
+			return fitMiddle(s, n)
+		}
 		r := []rune(s)
-		from, to := prefix, len(r)-suffix
-		if from >= to {
+		from, to := sp[0], sp[1]
+		if from < 0 || to > len(r) || from >= to {
 			return fitMiddle(s, n)
 		}
 		return fitAround(s, from, to, n)
@@ -278,12 +307,7 @@ func planLayout(w, h int, names []string, maxCount int) layout {
 
 	// What the left pane needs: the selection mark, a gap, the longest name,
 	// a gap, the "already there" dot and the page count.
-	longest := 0
-	for _, n := range names {
-		if c := cols(n); c > longest {
-			longest = c
-		}
-	}
+	longest := longestOf(names)
 	countCols := len(strconv.Itoa(maxCount))
 	if countCols < 1 {
 		countCols = 1
