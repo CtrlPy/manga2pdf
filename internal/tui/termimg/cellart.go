@@ -144,11 +144,16 @@ func RenderArt(src image.Image, o Options) Art {
 	sx, sy := o.Mode.subdivision()
 	pw, ph := o.Cols*sx, o.Rows*sy
 
-	// CatmullRom, not a box filter. For line art the difference is the point:
-	// a box filter turns a thin stroke into uniform grey, while CatmullRom's
-	// negative lobes keep the edge.
-	dst := image.NewRGBA(image.Rect(0, 0, pw, ph))
-	draw.CatmullRom.Scale(dst, dst.Bounds(), src, src.Bounds(), draw.Src, nil)
+	// CatmullRom for the last step, not a box filter. For line art the
+	// difference is the point: a box filter turns a thin stroke into uniform
+	// grey, while CatmullRom's negative lobes keep the edge. reduce halves
+	// the way down to it, because reaching across a whole page for every
+	// output pixel is what made a thumbnail take two thirds of a second.
+	dst, ok := reduce(src, pw, ph).(*image.RGBA)
+	if !ok {
+		dst = image.NewRGBA(image.Rect(0, 0, pw, ph))
+		draw.CatmullRom.Scale(dst, dst.Bounds(), src, src.Bounds(), draw.Src, nil)
+	}
 
 	lin := make([][3]float64, pw*ph)
 	for i := range lin {

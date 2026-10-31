@@ -184,13 +184,112 @@ func abs(v int) int {
 // will not, and sending more pixels than the pane can show is bytes down the
 // tty for nothing.
 func scaleTo(src image.Image, w, h int) image.Image {
+	return reduce(src, w, h)
+}
+
+// reduce scales an image down, halving it first when the reduction is steep.
+//
+// A resampling filter's cost grows with how far it has to reach, and reaching
+// is exactly what it does on a steep reduction: taking a scanned page down to
+// a thumbnail twenty cells wide, CatmullRom samples a couple of hundred source
+// pixels for every output pixel, and one thumbnail measured 643 ms. Halving
+// first is a handful of passes over ever-smaller images — the whole chain
+// costs about twice the first one — and leaves the filter a reduction it can
+// do in one reach.
+//
+// Averaging four pixels into one is what a box filter does, and at a halving
+// that is the correct answer rather than an approximation of one.
+func reduce(src image.Image, w, h int) image.Image {
 	if w < 1 {
 		w = 1
 	}
 	if h < 1 {
 		h = 1
 	}
+	b := src.Bounds()
+	cur := src
+	if b.Dx()/2 >= w && b.Dy()/2 >= h {
+		// Halving reads every pixel several times over, and reading a pixel
+		// out of a JPEG's three planes converts it from Y'CbCr every time.
+		// One pass to lay it out flat first is cheaper than the four per
+		// output pixel that follow.
+		cur = flatten(src)
+		b = cur.Bounds()
+	}
+	for b.Dx()/2 >= w && b.Dy()/2 >= h && b.Dx() > 1 && b.Dy() > 1 {
+		cur = halve(cur)
+		b = cur.Bounds()
+	}
 	dst := image.NewRGBA(image.Rect(0, 0, w, h))
-	draw.CatmullRom.Scale(dst, dst.Bounds(), src, src.Bounds(), draw.Src, nil)
+	draw.CatmullRom.Scale(dst, dst.Bounds(), cur, cur.Bounds(), draw.Src, nil)
 	return dst
+}
+
+// flatten copies an image into packed RGBA bytes, which every later pass
+// reads directly. image/draw has a fast path for each of the formats a page
+// arrives in.
+func flatten(src image.Image) *image.RGBA {
+	if rgba, ok := src.(*image.RGBA); ok {
+		return rgba
+	}
+	b := src.Bounds()
+	out := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+	stddraw.Draw(out, out.Bounds(), src, b.Min, stddraw.Src)
+	return out
+}
+
+// halve averages each 2x2 block into one pixel.
+func halve(src image.Image) *image.RGBA {
+	b := src.Bounds()
+	w, h := b.Dx()/2, b.Dy()/2
+	if w < 1 {
+		w = 1
+	}
+	if h < 1 {
+		h = 1
+	}
+	out := image.NewRGBA(image.Rect(0, 0, w, h))
+	if rgba, ok := src.(*image.RGBA); ok {
+		halveRGBA(rgba, out)
+		return out
+	}
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			var r, g, bl, a uint32
+			for dy := 0; dy < 2; dy++ {
+				for dx := 0; dx < 2; dx++ {
+					cr, cg, cb, ca := src.At(b.Min.X+x*2+dx, b.Min.Y+y*2+dy).RGBA()
+					r, g, bl, a = r+cr, g+cg, bl+cb, a+ca
+				}
+			}
+			i := out.PixOffset(x, y)
+			out.Pix[i] = uint8(r >> 10)
+			out.Pix[i+1] = uint8(g >> 10)
+			out.Pix[i+2] = uint8(bl >> 10)
+			out.Pix[i+3] = uint8(a >> 10)
+		}
+	}
+	return out
+}
+
+// halveRGBA is the same over packed bytes, which is what every step after the
+// first works on.
+func halveRGBA(src, out *image.RGBA) {
+	b := src.Bounds()
+	w, h := out.Bounds().Dx(), out.Bounds().Dy()
+	for y := 0; y < h; y++ {
+		r0 := src.PixOffset(b.Min.X, b.Min.Y+y*2)
+		r1 := src.PixOffset(b.Min.X, b.Min.Y+y*2+1)
+		o := out.PixOffset(0, y)
+		for x := 0; x < w; x++ {
+			for c := 0; c < 4; c++ {
+				sum := int(src.Pix[r0+c]) + int(src.Pix[r0+4+c]) +
+					int(src.Pix[r1+c]) + int(src.Pix[r1+4+c])
+				out.Pix[o+c] = uint8(sum / 4)
+			}
+			r0 += 8
+			r1 += 8
+			o += 4
+		}
+	}
 }
