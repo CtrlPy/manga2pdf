@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 
 	"github.com/CtrlPy/manga2pdf/internal/core"
+	"github.com/CtrlPy/manga2pdf/internal/tui"
 )
 
 // Version is set at build time with -ldflags.
@@ -82,8 +83,15 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 	rest := fs.Args()
 	if len(rest) == 0 {
-		fmt.Fprint(stderr, usage)
-		return 1
+		// No source: open the interactive interface. The compatibility
+		// wrapper still rejects a bare invocation itself, so the original
+		// command line is unaffected.
+		tui.SetVersion(Version)
+		if err := tui.Run(ctx, ""); err != nil {
+			fmt.Fprintf(stderr, "manga2pdf: %v\n\n%s", err, usage)
+			return 1
+		}
+		return 0
 	}
 	if len(rest) > 1 {
 		fmt.Fprintf(stderr, "manga2pdf: expected one source, got %d\n", len(rest))
