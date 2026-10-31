@@ -54,17 +54,9 @@ func TestPreview_OpensOnThePageAndSaysHowItIsDrawn(t *testing.T) {
 func TestPreview_DrawsThePageIntoThePane(t *testing.T) {
 	sim, stop := openPreviewAt(t, 115, 36)
 	defer stop()
-	screen := waitFor(t, sim, "DETECTED")
-
-	blocks := 0
-	for _, r := range screen {
-		if r >= 0x2580 && r <= 0x259F {
-			blocks++
-		}
-	}
-	if blocks < 200 {
-		t.Errorf("only %d block glyphs on the preview screen:\n%s", blocks, screen)
-	}
+	// The seal in the header is made of blocks too, so the page has to beat
+	// it by a wide margin before this means anything.
+	waitUntil(t, "the page drawn", sim, func(s string) bool { return blockGlyphs(s) > 200 })
 }
 
 func TestPreview_ArrowsTurnThePages(t *testing.T) {

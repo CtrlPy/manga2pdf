@@ -157,13 +157,10 @@ func TestAWiderTerminalDrawsMorePages(t *testing.T) {
 	count := func(w, h int) int {
 		sim, stop := runUI(t, realisticSource(t), w, h)
 		defer stop()
-		screen := openPlan(t, sim)
-		// Each thumbnail is a run of half-block cells.
-		n := 0
-		for _, line := range lines(screen) {
-			n += strings.Count(line, "▀▀") + strings.Count(line, "░░")
-		}
-		return n
+		// Every slot in the grid is a block character, whether the page has
+		// been decoded yet or is still a placeholder. Counting only the
+		// finished ones would be counting how fast the disk was.
+		return blockGlyphs(openPlan(t, sim))
 	}
 	narrow, wide := count(80, 24), count(200, 50)
 	if wide <= narrow {

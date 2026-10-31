@@ -341,24 +341,22 @@ func (a *App) drawPages(l layout) {
 }
 
 func (a *App) drawThumb(x, y, tw, th int, p core.Page) {
-	cells, ready := a.thumbs.get(p, tw, th)
-	if !ready {
+	art, ready := a.thumbs.get(p, tw, th)
+	if !ready || art.Cols == 0 {
+		// Two different nothings: a page still being decoded, and one that
+		// cannot be. Only the second is a fact about the manga.
+		glyph, st := '░', stFaint
+		if ready || p.Size == 0 {
+			glyph, st = '▒', stWarn
+		}
 		for j := 0; j < th; j++ {
 			for i := 0; i < tw; i++ {
-				a.screen.SetContent(x+i, y+j, '░', nil, stFaint)
+				a.screen.SetContent(x+i, y+j, glyph, nil, st)
 			}
 		}
 		return
 	}
-	for j := 0; j < th && j < len(cells); j++ {
-		for i := 0; i < tw && i < len(cells[j]); i++ {
-			c := cells[j][i]
-			st := tcell.StyleDefault.
-				Foreground(tcell.NewRGBColor(int32(c.top[0]), int32(c.top[1]), int32(c.top[2]))).
-				Background(tcell.NewRGBColor(int32(c.bottom[0]), int32(c.bottom[1]), int32(c.bottom[2])))
-			a.screen.SetContent(x+i, y+j, '▀', nil, st)
-		}
-	}
+	a.drawArt(art, x, y)
 }
 
 func (a *App) drawQuality(y, w int) {

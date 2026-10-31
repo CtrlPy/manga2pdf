@@ -3,6 +3,7 @@ package tui
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -116,7 +117,25 @@ func waitFor(t *testing.T, sim tcell.SimulationScreen, want string) string {
 // the others.
 func waitForAny(t *testing.T, sim tcell.SimulationScreen, wants ...string) string {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	return waitUntil(t, fmt.Sprintf("any of %q", wants), sim, func(screen string) bool {
+		for _, want := range wants {
+			if strings.Contains(screen, want) {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// waitUntil waits for a condition rather than for a word.
+//
+// A heading appears on the first frame; what it is a heading for arrives when
+// the worker behind it has finished. A test that waits for the heading and
+// then asserts about the content is a test that races the disk, and it passes
+// until the machine is busy.
+func waitUntil(t *testing.T, what string, sim tcell.SimulationScreen, ok func(string) bool) string {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
 	var last string
 	for time.Now().Before(deadline) {
 		select {
@@ -124,14 +143,24 @@ func waitForAny(t *testing.T, sim tcell.SimulationScreen, wants ...string) strin
 		case <-time.After(20 * time.Millisecond):
 		}
 		last = screenText(sim)
-		for _, want := range wants {
-			if strings.Contains(last, want) {
-				return last
-			}
+		if ok(last) {
+			return last
 		}
 	}
-	t.Errorf("screen never showed any of %q; last state:\n%s", wants, last)
+	t.Errorf("screen never showed %s; last state:\n%s", what, last)
 	return last
+}
+
+// blockGlyphs counts the Block Elements on screen, which is how a test sees
+// that a picture was drawn without knowing what the picture is.
+func blockGlyphs(screen string) int {
+	n := 0
+	for _, r := range screen {
+		if r >= 0x2580 && r <= 0x259F {
+			n++
+		}
+	}
+	return n
 }
 
 func TestTUI_ShowsThePlanForTheGivenSource(t *testing.T) {
