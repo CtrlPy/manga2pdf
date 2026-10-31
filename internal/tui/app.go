@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/CtrlPy/manga2pdf/internal/core"
+	"github.com/CtrlPy/manga2pdf/internal/tui/termimg"
 	"github.com/gdamore/tcell/v2"
 )
 
@@ -20,6 +21,7 @@ type state int
 const (
 	stateBrowse state = iota
 	statePlan
+	statePreview
 	stateConverting
 	stateDone
 )
@@ -66,11 +68,33 @@ type App struct {
 	result   *core.Result
 	convErr  error
 
+	// preview
+	caps termimg.Caps
+	// proto is the renderer in use and autoTier whether it is still the one
+	// the terminal was judged to deserve.
+	proto    termimg.Protocol
+	autoTier bool
+	zoom     int
+	// panX and panY are the middle of the view, as a share of the page, and
+	// only mean anything while it is zoomed in.
+	panX, panY float64
+	// gridCols is how many thumbnails the last frame put across the page
+	// pane, which is what up and down have to move by.
+	gridCols int
+	// placed is the image currently on the terminal, which tcell does not
+	// know about and cannot repaint; wantPlace is the one the last frame
+	// asked for. lastFallback is why a renderer was not used.
+	placed       *placement
+	wantPlace    *placement
+	lastFallback string
+
 	thumbs *thumbCache
-	// scans describes the folder under the cursor in the browser, and shapes
-	// says what is in each row of the listing. Both work off the event loop.
+	// scans describes the folder under the cursor in the browser, shapes says
+	// what is in each row of the listing, and pages decodes the page the
+	// preview is showing. All three work off the event loop.
 	scans  *scanner
 	shapes *shapeCache
+	pages  *pageLoader
 	frame  int
 	// animating says the last frame had something moving in it, so the tick
 	// is worth a repaint. Everything else leaves the screen alone.
@@ -107,6 +131,11 @@ type doneEvent struct {
 // Run starts the interface on the real terminal. source may be empty, in which
 // case it opens on the file browser.
 func Run(ctx context.Context, source string) error {
+	// Ask the terminal what it can do while we still own it. Once the screen
+	// is up, tcell is reading the tty, and a query would be answered to
+	// whichever reader won. It costs a fifth of a second at worst, once.
+	caps := termimg.Probe(termimg.ProbeTimeout)
+
 	screen, err := tcell.NewScreen()
 	if err != nil {
 		return fmt.Errorf("cannot start the terminal interface: %w", err)
@@ -116,20 +145,36 @@ func Run(ctx context.Context, source string) error {
 	}
 	defer screen.Fini()
 	screen.EnableMouse()
-	return RunWith(ctx, screen, source)
+	return runWith(ctx, screen, source, caps)
 }
 
 // RunWith drives the interface on a screen the caller supplies, which is how
-// the tests exercise it without a terminal.
+// the tests exercise it without a terminal. Such a screen has no terminal to
+// ask, so it gets the renderer that needs no asking.
 func RunWith(ctx context.Context, screen tcell.Screen, source string) error {
+	return runWith(ctx, screen, source, termimg.Caps{})
+}
+
+func runWith(ctx context.Context, screen tcell.Screen, source string, caps termimg.Caps) error {
 	screen.SetStyle(stBase)
 
-	a := &App{screen: screen, profile: core.ProfileOriginal}
+	a := &App{
+		screen:   screen,
+		profile:  core.ProfileOriginal,
+		caps:     caps,
+		proto:    caps.Best,
+		autoTier: true,
+		panX:     0.5,
+		panY:     0.5,
+	}
 	a.thumbs = newThumbCache(func() { a.requestDraw() })
 	a.scans = newScanner(ctx, func() { a.requestDraw() })
 	a.shapes = newShapeCache(func() { a.requestDraw() })
+	a.pages = newPageLoader(func() { a.requestDraw() })
 	defer a.scans.close()
 	defer a.shapes.close()
+	defer a.pages.close()
+	defer a.unplace()
 
 	if source != "" {
 		a.loadPlan(ctx, source)
@@ -167,6 +212,10 @@ func RunWith(ctx context.Context, screen tcell.Screen, source string) error {
 		}
 		switch ev := ev.(type) {
 		case *tcell.EventResize:
+			// The image on the terminal belongs to the old geometry, and the
+			// cell it was sized against may have changed with the font.
+			a.unplace()
+			a.refreshCellSize()
 			screen.Sync()
 		case *quitEvent:
 			return nil
@@ -209,6 +258,7 @@ func (a *App) onKey(ctx context.Context, ev *tcell.EventKey) bool {
 			a.cancel()
 			return false
 		}
+		a.unplace()
 		return true
 	}
 
@@ -217,6 +267,8 @@ func (a *App) onKey(ctx context.Context, ev *tcell.EventKey) bool {
 		return a.keyBrowse(ev)
 	case statePlan:
 		return a.keyPlan(ctx, ev)
+	case statePreview:
+		return a.keyPreview(ev)
 	case stateConverting:
 		if ev.Key() == tcell.KeyEscape && a.cancel != nil {
 			a.cancel()
@@ -254,23 +306,40 @@ func (a *App) keyPlan(ctx context.Context, ev *tcell.EventKey) bool {
 		a.keyConflict(ctx, ev)
 		return false
 	}
+	pages := 0
+	if a.volI < len(a.plan.Volumes) {
+		pages = len(a.plan.Volumes[a.volI].Pages)
+	}
 	switch ev.Key() {
 	case tcell.KeyUp:
 		if a.focus == 0 {
 			a.volI = clamp(a.volI-1, 0, len(a.plan.Volumes)-1)
 			a.pageI = 0
+		} else {
+			a.pageI = clamp(a.pageI-a.gridCols, 0, pages-1)
 		}
 	case tcell.KeyDown:
 		if a.focus == 0 {
 			a.volI = clamp(a.volI+1, 0, len(a.plan.Volumes)-1)
 			a.pageI = 0
+		} else {
+			a.pageI = clamp(a.pageI+a.gridCols, 0, pages-1)
 		}
 	case tcell.KeyRight:
-		a.focus = 1
-	case tcell.KeyLeft:
 		if a.focus == 1 {
-			a.focus = 0
+			a.pageI = clamp(a.pageI+1, 0, pages-1)
 		} else {
+			a.focus = 1
+		}
+	case tcell.KeyLeft:
+		switch {
+		case a.focus == 1 && a.pageI%max(a.gridCols, 1) != 0:
+			a.pageI = clamp(a.pageI-1, 0, pages-1)
+		case a.focus == 1:
+			// At the left edge of the grid, the way out is back to the
+			// volumes rather than to the previous row.
+			a.focus = 0
+		default:
 			a.state = stateBrowse
 		}
 	case tcell.KeyTab:
@@ -307,6 +376,8 @@ func (a *App) keyPlan(ctx context.Context, ev *tcell.EventKey) bool {
 		a.profile = core.ProfileCompact
 	case 'o':
 		a.editing, a.editBuf, a.err = true, a.plan.Output, ""
+	case 'p':
+		a.openPreview()
 	}
 	return false
 }

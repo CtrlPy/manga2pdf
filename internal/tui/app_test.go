@@ -203,3 +203,15 @@ func TestTUI_StartsOnTheBrowserWithoutASource(t *testing.T) {
 	defer stop()
 	waitFor(t, sim, "OPEN")
 }
+
+// writeBroken leaves a file with the right name and nothing in it, which is
+// what a download that stopped half way leaves behind.
+func writeBroken(t *testing.T, path string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}

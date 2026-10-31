@@ -31,6 +31,7 @@ func (a *App) draw() {
 
 	a.screen.Clear()
 	a.animating = false
+	a.wantPlace = nil
 	w, h := a.screen.Size()
 	if w < 60 || h < 18 {
 		a.text(0, 0, w, stWarn, "The window is too small — 60x18 or more, please.")
@@ -44,6 +45,8 @@ func (a *App) draw() {
 		a.drawBrowse(w, h)
 	case statePlan:
 		a.drawPlan(w, h)
+	case statePreview:
+		a.drawPreview(w, h)
 	case stateConverting:
 		a.animating = true
 		a.drawConverting(w, h)
@@ -52,6 +55,9 @@ func (a *App) draw() {
 		a.drawDone(w, h)
 	}
 	a.screen.Show()
+	// Anything written straight to the terminal goes after the paint, or the
+	// paint would go over it.
+	a.syncPlacement()
 }
 
 // ── chrome ───────────────────────────────────────────────────────────────────
@@ -160,8 +166,8 @@ func (a *App) drawPlan(w, h int) {
 		a.keybar(h-1, w, []string{"⏎ accept", "tab complete", "^w up", "^u clear", "esc cancel"})
 	default:
 		a.keybar(h-1, w, []string{
-			"↑↓ move", "space select", "a all", "→ pages",
-			"1 2 3 quality", "o output", "⏎ convert", "q quit",
+			"↑↓ move", "space select", "→ pages", "p preview",
+			"a all", "1 2 3 quality", "o output", "⏎ convert", "q quit",
 		})
 	}
 }
@@ -298,18 +304,39 @@ func (a *App) drawPages(l layout) {
 	}
 
 	gc, gr := l.gridCols(), l.gridRows()
-	for i := 0; i < gc*gr && i < len(vol.Pages); i++ {
+	a.gridCols = gc
+	shown := gc * gr
+
+	// Scroll by whole rows so the page under the cursor is on screen. The
+	// grid has to reach page 77 or the preview cannot be opened on it.
+	start := 0
+	if a.focus == 1 && a.pageI >= shown {
+		start = ((a.pageI-shown)/gc + 1) * gc
+	}
+	for i := 0; i < shown && start+i < len(vol.Pages); i++ {
 		cx := x0 + (i%gc)*(l.thumbW+2)
 		cy := top + 2 + (i/gc)*(l.thumbH+1)
 		if cy+l.thumbH >= bottom {
 			break
 		}
-		a.drawThumb(cx, cy, l.thumbW, l.thumbH, vol.Pages[i])
-		a.text(cx, cy+l.thumbH, w, stDim, fmt.Sprintf("%d", i+1))
+		n := start + i
+		a.drawThumb(cx, cy, l.thumbW, l.thumbH, vol.Pages[n])
+		nst := stDim
+		if a.focus == 1 && n == a.pageI {
+			nst = stSelected
+		}
+		a.text(cx, cy+l.thumbH, w, nst, fmt.Sprintf("%d", n+1))
 	}
-	if shown := gc * gr; len(vol.Pages) > shown {
-		a.text(x0, bottom-1, w, stDim,
-			fmt.Sprintf("… and %d more", len(vol.Pages)-shown))
+
+	// What is left over, and how the preview would draw a page. A reader
+	// seeing a coarse preview otherwise cannot tell whether their terminal
+	// cannot do better or the program never asked.
+	if rest := len(vol.Pages) - start - shown; rest > 0 {
+		a.text(x0, bottom-1, w, stDim, fmt.Sprintf("… and %d more", rest))
+	}
+	how := "p  preview · " + rendererName(a.proto)
+	if nx := w - cols(how) - 2; nx > x0+16 {
+		a.text(nx, bottom-1, w, stDim, how)
 	}
 }
 
