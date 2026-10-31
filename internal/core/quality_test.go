@@ -2,6 +2,7 @@ package core
 
 import (
 	"bytes"
+	"context"
 	"image"
 	"os"
 	"path/filepath"
@@ -134,5 +135,48 @@ func TestProfiles_NeverResampleBelowTheReadabilityFloor(t *testing.T) {
 		if p.resampleAbove != 0 && p.resampleAbove < p.resampleTo {
 			t.Errorf("%s would enlarge pages (%d -> %d)", prof, p.resampleAbove, p.resampleTo)
 		}
+	}
+}
+
+// The sizes the profiles reach on the owner's real volume, as measured when
+// they were calibrated. They are a regression bound, not a goal: a change that
+// makes a profile produce a noticeably different file has changed what the
+// owner gets, and should be a deliberate decision rather than a side effect.
+//
+// The bound is deliberately loose at five per cent. It is there to catch a
+// ladder that stopped working, a gate that stopped gating, or an encoder that
+// changed under us — not to pin the output to the byte.
+var profileSizeBaseline = map[Profile]int64{
+	ProfileOriginal: 43_614_866, // pages embedded untouched
+	ProfileBalanced: 39_961_891,
+	ProfileCompact:  30_329_977,
+}
+
+func TestProfileOutputSizesHaveNotDrifted(t *testing.T) {
+	if testing.Short() {
+		t.Skip("converts the real corpus three times")
+	}
+	src := realVolume(t)
+
+	for prof, want := range profileSizeBaseline {
+		t.Run(prof.String(), func(t *testing.T) {
+			plan, err := Scan(context.Background(), src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan.Output = t.TempDir()
+			plan.SelectAll()
+			res, err := Convert(context.Background(), plan, Options{Profile: prof})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := res.OutputBytes
+			drift := float64(got-want) / float64(want) * 100
+			t.Logf("%s: %d bytes, baseline %d (%+.2f%%)", prof, got, want, drift)
+			if drift > 5 || drift < -5 {
+				t.Errorf("%s produced %d bytes against a baseline of %d (%+.2f%%) — "+
+					"the compression behaviour changed", prof, got, want, drift)
+			}
+		})
 	}
 }

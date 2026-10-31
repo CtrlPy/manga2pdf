@@ -9,7 +9,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -175,6 +174,10 @@ type Options struct {
 	OnConflict Conflict
 	// Progress, if set, is called as pages are processed.
 	Progress func(Progress)
+	// Workers bounds how many pages are encoded at once. Zero picks the
+	// default, which is what every front end uses; it exists so the trade-off
+	// between throughput and memory can be measured rather than assumed.
+	Workers int
 }
 
 // maxEncodeWorkers bounds how many pages are held in memory at once.
@@ -284,17 +287,8 @@ func convertVolume(ctx context.Context, vol Volume, dst string, opts Options, on
 
 	// Bounded rather than one worker per core: each in-flight page holds a
 	// decoded bitmap plus its candidates, so the ceiling here is really a
-	// memory ceiling. Four keeps most of the speed-up at half the footprint.
-	workers := runtime.GOMAXPROCS(0)
-	if workers > maxEncodeWorkers {
-		workers = maxEncodeWorkers
-	}
-	if workers > len(vol.Pages) {
-		workers = len(vol.Pages)
-	}
-	if workers < 1 {
-		workers = 1
-	}
+	// memory ceiling.
+	workers := opts.workerCount(len(vol.Pages))
 
 	var (
 		wg     sync.WaitGroup
