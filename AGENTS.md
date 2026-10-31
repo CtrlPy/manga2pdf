@@ -11,8 +11,9 @@ the owner's Obsidian handoff (§10); the technical record lives in `docs/`.
 ## 0. Starting a session
 
 1. Read this file.
-2. Read the current session handoff in Obsidian (§10). **If it cannot be
-   reached, say so.** Never assume context survived a compaction or a break.
+2. Read the session handoff in Obsidian — `ops/projects/manga2pdf-go-rewrite.md`
+   (§10). **If it cannot be reached, say so.** Never assume context survived a
+   compaction or a break.
 3. `git status`, `git log --oneline -10`, and the current branch.
 4. `docs/HANDOFF.md` §11–§12 — what shipped, what was measured, what is open.
 5. Continue from that state. Do not repeat research whose results are already
@@ -204,12 +205,19 @@ in tests through tcell's simulation screen.
 
 ## 9. Language
 
-**All communication with the owner is in Ukrainian** — progress, explanations,
-research results, reports, questions, errors, blockers, summaries. This applies
-to subagents reporting through to the owner as well.
+Two rules, and only two.
 
-In English: code, identifiers, comments, commit messages, and the documentation
-in this repository. Technical terms stay in English inside Ukrainian text.
+**Everything said to the owner is in Ukrainian** — progress, explanations,
+research results, reports, approval questions, errors, blockers, summaries.
+Subagents reporting through to the owner follow the same rule.
+
+**The running commentary between tool calls is in Ukrainian too** — the short
+lines that say what is being done right now. The owner reads them to follow the
+work as it happens; in English they slow that down to a translation exercise.
+
+Everything written down is in English: code, identifiers, in-code comments,
+commit messages, and every document in this repository and in `docs/`.
+Technical terms stay in English inside Ukrainian prose.
 
 ---
 
@@ -231,20 +239,29 @@ session handoff, current state and next steps, open problems, agents' working
 notes, unfinished research, session plans, subagent coordination, and anything
 not meant for GitHub.
 
+| | |
+|---|---|
+| `wiki/projects/manga2pdf.md` | the project page — what the product is and why |
+| `ops/projects/manga2pdf-go-rewrite.md` | **the session handoff** — goal, current state, decision log, plan, gaps, access |
+| `ops/projects/PROJECTS.md` | the registry of the owner's own-project handoffs |
+
+The owner's own projects live in `ops/projects/`, apart from the company queue
+in `ops/handoffs/`. Nothing in the vault is access-restricted; the split is
+filing, not permission. Follow the vault's own rules — the `obsidian-memory`
+and `handoff` skills carry them — including `vault-index build` and a `LOG/`
+entry after any page is created or moved.
+
 Do not build a second handoff system inside the repository, and do not copy
 large amounts of material between the two. Where a technical decision is needed
 to understand the code, its settled form is documented here and the discussion
 that led to it stays in Obsidian.
 
-**Vault access:** the owner's own projects are behind a gate. If a read or
-write is blocked, ask the owner to open the item — do not work around it, and
-do not treat the context as saved until the write has actually happened.
-
 ---
 
 ## 11. Ending a session
 
-Update the Obsidian handoff before stopping, after any significant stage. Record:
+Update `ops/projects/manga2pdf-go-rewrite.md` before stopping, after any
+significant stage. Record:
 
 - what was done, and what was decided;
 - which checks were run and what they showed;
@@ -252,6 +269,8 @@ Update the Obsidian handoff before stopping, after any significant stage. Record
 - the state of git — branch, commits, anything uncommitted;
 - the next tasks;
 - whatever the next agent needs in order to continue without rediscovery.
+
+Then `vault-index build` and a `LOG/` entry, as the vault requires.
 
 Keep `docs/HANDOFF.md` current for the code-adjacent part: what shipped, what
 was measured, what the known limitations are.
