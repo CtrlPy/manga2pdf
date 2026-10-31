@@ -98,9 +98,23 @@ func encodePage(raw []byte, prof Profile) (encodedPage, error) {
 	// so running that ladder would burn time to reach a worse answer.
 	if indexed, ok := resampled.(*image.Paletted); ok && len(indexed.Palette) <= smallPaletteLimit {
 		for _, n := range p.paletteColors {
-			if out, ok := encodeReducedPalette(resampled, n); ok && consider(out) {
-				break
+			cand, ok := reducePalette(indexed, n)
+			if !ok {
+				continue
 			}
+			// The quality gate reads the candidate before it is encoded. A
+			// candidate that fails here never costs a deflate, and one that
+			// passes is never decoded back to be checked — both answers are
+			// identical to the round trip, because PNG loses nothing.
+			if ref != nil && ssim(ref, grayOf(cand)) < p.minSSIM {
+				continue
+			}
+			out, err := encodePNG(cand)
+			if err != nil || len(out) >= len(best) {
+				continue
+			}
+			best = out
+			break // the most aggressive setting this page tolerates
 		}
 		page.data = best
 		return page, nil
@@ -136,11 +150,16 @@ func encodeJPEG(img image.Image, quality int) ([]byte, error) {
 // already-quantised line art rather than a photograph.
 const smallPaletteLimit = 64
 
-// encodeReducedPalette thins an indexed page down to the colours it actually
-// leans on. It only applies to pages that are already indexed: those are the
+// reducePalette thins an indexed page down to the colours it actually leans
+// on. It only applies to pages that are already indexed: those are the
 // scanlation releases where this is the one effective lever. Anything else is
 // left for the JPEG path.
-func encodeReducedPalette(img image.Image, maxColors int) ([]byte, bool) {
+//
+// It stops short of encoding, because PNG is lossless: the candidate it
+// returns is pixel for pixel what the encoded file would decode back to, so
+// the quality gate can read it here instead of paying for a deflate and an
+// inflate to see the same pixels.
+func reducePalette(img image.Image, maxColors int) (*image.Paletted, bool) {
 	if maxColors <= 0 {
 		return nil, false
 	}
@@ -185,13 +204,16 @@ func encodeReducedPalette(img image.Image, maxColors int) ([]byte, bool) {
 			dst.Pix[i] = remap[idx]
 		}
 	}
+	return dst, true
+}
 
+func encodePNG(img image.Image) ([]byte, error) {
 	var buf bytes.Buffer
 	enc := png.Encoder{CompressionLevel: png.DefaultCompression}
-	if err := enc.Encode(&buf, dst); err != nil {
-		return nil, false
+	if err := enc.Encode(&buf, img); err != nil {
+		return nil, err
 	}
-	return buf.Bytes(), true
+	return buf.Bytes(), nil
 }
 
 // resample shrinks a page that is larger than a tablet can show, and never
