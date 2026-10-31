@@ -153,3 +153,14 @@ func MemoryLimit() int64 {
 	}
 	return memoryBudget()
 }
+
+// Workers reports how many pages would be encoded at once, given the measured
+// headroom on this machine. A front end's diagnostics screen shows it: "why is
+// this slow" is a question about this number, and the answer depends on the
+// machine rather than on the build.
+func Workers() int { return defaultWorkers() }
+
+// Headroom is what availableMemory found, or zero where the system does not
+// say. The diagnostics screen shows it beside the limit, because a limit
+// without the figure it was derived from explains nothing.
+func Headroom() int64 { return availableMemory() }

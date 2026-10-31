@@ -214,3 +214,32 @@ func TestAvailable_TmuxHidesWhatTmuxEats(t *testing.T) {
 		t.Errorf("offers %v, want sixel then cells", got)
 	}
 }
+
+// The raw reply is put back on the screen by the diagnostics report, so every
+// byte of it has to be safe to draw. A control character written back to the
+// terminal is a report about the terminal that breaks the terminal.
+func TestPrintable_NothingDangerousSurvives(t *testing.T) {
+	in := "\x1b[?62;4c\x00\x07\x9b\x1b_G;OK\x1b\\\xc2"
+	got := printable(in)
+	for i := 0; i < len(got); i++ {
+		if ch := got[i]; ch < 0x20 || ch >= 0x7f {
+			t.Fatalf("byte %d of %q is %#x, which is not ordinary text", i, got, ch)
+		}
+	}
+	if !strings.Contains(got, `\e[?62;4c`) {
+		t.Errorf("the escape was not made readable: %q", got)
+	}
+	if !strings.Contains(got, `\x00`) || !strings.Contains(got, `\x9b`) {
+		t.Errorf("a control byte was not made visible: %q", got)
+	}
+}
+
+// XTVERSION is the best identification a terminal offers: TERM names the
+// terminfo entry, not the program.
+func TestParse_TheTerminalsOwnNameIsKept(t *testing.T) {
+	var c Caps
+	parseReply(&c, "\x1bP>|Konsole 26.08.1\x1b\\\x1b[?62;4c", noGrid)
+	if c.Name != "Konsole 26.08.1" {
+		t.Errorf("name = %q, want the XTVERSION reply", c.Name)
+	}
+}

@@ -8,6 +8,7 @@
 package termimg
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"regexp"
@@ -79,7 +80,14 @@ type Caps struct {
 	// screen. A preview that silently picks the wrong tier is a bug report
 	// nobody can write; this is how it gets written.
 	Why []string
-	// Raw is the reply bytes with ESC made printable.
+	// Name is what the terminal called itself, which is the best
+	// identification available: TERM says what the terminfo entry is called,
+	// not what is running.
+	Name string
+	// Raw is the reply bytes, made printable. It is shown on the diagnostics
+	// screen, so every byte in it has to be safe to draw: a control character
+	// written back to the terminal is how a report about the terminal breaks
+	// the terminal.
 	Raw string
 }
 
@@ -172,7 +180,7 @@ func Probe(timeout time.Duration) Caps {
 	}
 
 	reply := readUntilDA1(fd, timeout)
-	c.Raw = strings.ReplaceAll(reply, "\x1b", `\e`)
+	c.Raw = printable(reply)
 	parseReply(&c, reply, func() (int, int, bool) {
 		ws, err := unix.IoctlGetWinsize(fd, unix.TIOCGWINSZ)
 		if err != nil || ws.Col <= 0 || ws.Row <= 0 {
@@ -259,6 +267,7 @@ func parseReply(c *Caps, s string, grid func() (cols, rows int, ok bool)) {
 	}
 	if m := xtverRe.FindStringSubmatch(s); m != nil {
 		name := m[1]
+		c.Name = name
 		c.note("XTVERSION: " + name)
 		switch lower := strings.ToLower(name); {
 		case strings.HasPrefix(lower, "kitty"):
@@ -338,6 +347,26 @@ func envGuess(c *Caps) {
 	}
 }
 
+// printable makes a terminal's reply safe to put back on the screen. ESC
+// becomes \e and anything else that is not ordinary text becomes its own
+// hexadecimal, because a report about the terminal that writes control
+// characters to the terminal is a report that breaks what it is describing.
+func printable(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		switch ch := s[i]; {
+		case ch == 0x1b:
+			b.WriteString(`\e`)
+		case ch >= 0x20 && ch < 0x7f:
+			b.WriteByte(ch)
+		default:
+			fmt.Fprintf(&b, `\x%02x`, ch)
+		}
+	}
+	return b.String()
+}
+
 func truecolorFromEnv() bool {
 	ct := os.Getenv("COLORTERM")
 	return ct == "truecolor" || ct == "24bit"
@@ -357,7 +386,7 @@ func probeTmux(c *Caps) {
 	// terminal. It is the single most useful fact available in here, because
 	// tmux has already done the probing.
 	if v := tmuxQuery("#{client_termtype}"); v != "" {
-		c.TmuxOuter = v
+		c.TmuxOuter, c.Name = v, v
 		c.note("tmux says the outer terminal is " + v)
 	} else if v := tmuxQuery("#{client_termname}"); v != "" {
 		c.TmuxOuter = v
