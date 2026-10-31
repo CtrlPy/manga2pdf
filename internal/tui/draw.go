@@ -176,9 +176,12 @@ func (a *App) drawPlan(w, h int) {
 	case a.editing:
 		a.keybar(h-1, w, []string{"⏎ accept", "tab complete", "^w up", "^u clear", "esc cancel"})
 	default:
+		// In order of what a reader reaches for, because the bar drops from
+		// the end: converting is the whole point of the screen, so it goes
+		// near the front rather than falling off a narrow terminal.
 		a.keybar(h-1, w, []string{
-			"↑↓ move", "space select", "→ pages", "p preview",
-			"a all", "1 2 3 quality", "o output", "? terminal", "⏎ convert", "q quit",
+			"↑↓ move", "space select", "⏎ convert", "→ pages", "p preview",
+			"a all", "1 2 3 quality", "o output", "? terminal", "q quit",
 		})
 	}
 }
