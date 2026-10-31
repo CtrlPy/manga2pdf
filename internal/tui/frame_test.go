@@ -361,7 +361,9 @@ func TestTheFilterNarrowsTheListing(t *testing.T) {
 	for _, r := range "ohama" {
 		sim.InjectKey(tcell.KeyRune, r, tcell.ModNone)
 	}
-	screen := waitFor(t, sim, "of 4 shown")
+	// The whole word, not a prefix of it: "o" alone still matches every
+	// folder, and waiting on "of 4 shown" would read the screen half typed.
+	screen := waitFor(t, sim, "2 of 4 shown")
 	if strings.Contains(screen, "Berserk") && !strings.Contains(screen, "DETECTED") {
 		t.Errorf("the filter did not hide the other folders:\n%s", screen)
 	}
