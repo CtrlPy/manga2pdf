@@ -28,7 +28,13 @@ func main() {
 
 	// Ctrl-C cancels the conversion rather than killing the process outright,
 	// so the half-written file is cleaned up and finished volumes are kept.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	//
+	// SIGHUP is here for the same reason and is the one that actually happens:
+	// closing a terminal window, or ending a tmux session, hangs up every
+	// process in it. Without it the run dies mid-write and leaves the partial
+	// file behind, which is how this was found.
+	ctx, stop := signal.NotifyContext(context.Background(),
+		os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 
 	os.Exit(cli.Run(ctx, os.Args[1:], os.Stdout, os.Stderr))

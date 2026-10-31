@@ -201,6 +201,9 @@ func Convert(ctx context.Context, plan *Plan, opts Options) (*Result, error) {
 	if err := os.MkdirAll(plan.Output, 0o755); err != nil {
 		return nil, fmt.Errorf("cannot create output directory: %w", err)
 	}
+	// A previous run that was killed outright cannot have cleaned up after
+	// itself. This one does it for them, before adding files of its own.
+	sweepPartials(plan)
 
 	res := &Result{}
 	for i, vol := range vols {
