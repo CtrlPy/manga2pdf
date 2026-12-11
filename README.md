@@ -13,14 +13,27 @@ One static binary. No Python, no runtime, nothing to install alongside it.
 
 ## Install
 
-Download the binary for your platform and put it on your `PATH`, or build it:
+Download the binary for your platform from the
+[latest release](https://github.com/CtrlPy/manga2pdf/releases/latest) —
+`manga2pdf-linux-amd64`, `manga2pdf-linux-arm64`, `manga2pdf-darwin-amd64` or
+`manga2pdf-darwin-arm64` — check it against `SHA256SUMS`, make it executable
+and put it on your `PATH`:
+
+```bash
+sha256sum --check --ignore-missing SHA256SUMS
+install -Dm755 manga2pdf-linux-amd64 ~/.local/bin/manga2pdf
+```
+
+The macOS binaries are built the same way but have not yet been run on a Mac.
+
+Or build it:
 
 ```bash
 make build            # ./manga2pdf
 make install          # ~/.local/bin/manga2pdf
 ```
 
-Building needs Go 1.24 or newer. Nothing else — CGO is off, so the Linux
+Building needs Go 1.26 or newer. Nothing else — CGO is off, so the Linux
 binaries have no dynamic dependencies at all.
 
 ## Use
