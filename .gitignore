@@ -1,0 +1,13 @@
+# Real manga used as local test data — kept in the working tree, never committed
+Omoide Emanon/
+
+# Conversion output produced by running the tool on test data
+*-PDF/
+
+# Go build output
+/manga2pdf
+/dist/
+*.test
+
+# Exported design snapshot — the canonical copy is the published artifact (see docs/HANDOFF.md)
+manga2pdf — TUI Concept.html
