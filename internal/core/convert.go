@@ -310,17 +310,19 @@ func convertVolume(ctx context.Context, vol Volume, dst string, opts Options, on
 	var (
 		wg     sync.WaitGroup
 		next   int64 // next page index to claim
-		done   int64 // pages finished, for progress
+		done   int   // pages finished, for progress; guarded by progMu
 		abort  atomic.Bool
 		progMu sync.Mutex
 	)
 	// Workers run concurrently, but a caller's progress callback is only ever
 	// entered one at a time: a UI should not have to be goroutine-safe to
-	// draw a counter.
-	report := func(n, total int) {
+	// draw a counter. The count is taken under the same lock that delivers
+	// it, so the counter a UI draws never steps backwards.
+	report := func(total int) {
 		progMu.Lock()
 		defer progMu.Unlock()
-		onPage(n, total)
+		done++
+		onPage(done, total)
 	}
 	for w := 0; w < workers; w++ {
 		wg.Add(1)
@@ -342,7 +344,7 @@ func convertVolume(ctx context.Context, vol Volume, dst string, opts Options, on
 					slots[i].page, err = encodePage(raw, opts.Profile)
 				}
 				slots[i].err = err
-				report(int(atomic.AddInt64(&done, 1)), len(vol.Pages))
+				report(len(vol.Pages))
 			}
 		}()
 	}
