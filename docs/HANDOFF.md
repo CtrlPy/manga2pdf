@@ -82,7 +82,8 @@ Stage 2 originally converged on **Python + PySide6** (Qt GUI). That recommendati
 
 **Status: APPROVED as Design Concept v1** (2026-10-30). This is a concept approval, **not a UI/UX freeze.** Once a working TUI exists it will be tested in a real terminal and the layout, navigation, animation, element behaviour and visual detail will be refined.
 
-**Prototype (6 screens):** https://claude.ai/artifact/6aYRmV56T4A8qJez3LYzP2
+**Prototype (6 screens):** an interactive HTML mock-up, kept with the project
+notes outside the repository.
 Screens: conversion plan (two-pane home), source browser, page preview across three render tiers, converting with animation, finished-with-warnings, and a visual identity sheet.
 
 **Direction:** black ink, warm paper white, one vermilion "seal" accent. Reads as manga without anime decoration and degrades to 16 colours.
@@ -358,9 +359,9 @@ Two points worth repeating here because they shaped what is written below:
 
 ## 10. Artifacts and preserved code
 
-**Prototypes (hosted):**
-- TUI concept, 6 screens — https://claude.ai/artifact/6aYRmV56T4A8qJez3LYzP2
-- Superseded Qt GUI concept, 7 screens — https://claude.ai/artifact/7K3cnuSz5oDhVLsNosz5YD
+**Prototypes:** the TUI concept (6 screens) and the superseded Qt GUI concept
+(7 screens) are interactive HTML mock-ups, kept with the project notes outside
+the repository.
 
 **Preserved spike sources** — in this repo under `docs/_spikes/`. These are **spike artifacts, not product code**; they exist so the next session does not have to re-derive the findings.
 
@@ -378,7 +379,7 @@ Two points worth repeating here because they shaped what is written below:
 
 **Test data:** `Omoide Emanon/` — 174 MB, 77 real manga pages, kept in the working tree for development testing and excluded via `.gitignore`.
 
-**Lost with the session:** the scratchpad at `/tmp/claude-1000/<session-id>/scratchpad/` held build outputs, fixtures and raw measurement logs. Everything load-bearing has been copied into `docs/_spikes/`; the rest is reproducible from the commands in this document.
+**Not preserved:** the temporary working directory of the spike sessions held build outputs, fixtures and raw measurement logs. Everything load-bearing has been copied into `docs/_spikes/`; the rest is reproducible from the commands in this document.
 
 
 ---
@@ -476,7 +477,7 @@ The source that was converted was the **repository root**, not the manga
 folder. Everything else follows from that:
 
 - The output folder is `<source>-PDF`, so the PDFs went to
-  `/home/cosmo/Git/manga2pdf-PDF` — a sibling of the repository, outside it,
+  `../manga2pdf-PDF` — a sibling of the repository, outside it,
   and nowhere the deleting was happening. Deleting the PDFs that *were* visible
   therefore changed nothing, which made a correct collision check look like a
   stuck cache.
