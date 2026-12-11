@@ -11,8 +11,8 @@ the owner's Obsidian handoff (§10); the technical record lives in `docs/`.
 ## 0. Starting a session
 
 1. Read this file.
-2. Read the session handoff in Obsidian — `ops/projects/manga2pdf-go-rewrite.md`
-   (§10). **If it cannot be reached, say so.** Never assume context survived a
+2. Read the session handoff in Obsidian —
+   `Projects/Manga2pdf/Handoffs/manga2pdf-go-rewrite.md` (§10). **If it cannot be reached, say so.** Never assume context survived a
    compaction or a break.
 3. `git status`, `git log --oneline -10`, and the current branch.
 4. `docs/HANDOFF.md` §11–§12 — what shipped, what was measured, what is open.
@@ -241,12 +241,15 @@ not meant for GitHub.
 
 | | |
 |---|---|
-| `wiki/projects/manga2pdf.md` | the project page — what the product is and why |
-| `ops/projects/manga2pdf-go-rewrite.md` | **the session handoff** — goal, current state, decision log, plan, gaps, access |
-| `ops/projects/PROJECTS.md` | the registry of the owner's own-project handoffs |
+| `Projects/Manga2pdf/manga2pdf.md` | the project page — what the product is and why |
+| `Projects/Manga2pdf/Handoffs/manga2pdf-go-rewrite.md` | **the session handoff** — goal, current state, decision log, plan, gaps, access |
+| `Projects/Manga2pdf/Tasks/` | the project's tasks, under the prefix `MPD` |
+| `Projects/PROJECTS.md` | the registry of the owner's own-project handoffs |
 
-The owner's own projects live in `ops/projects/`, apart from the company queue
-in `ops/handoffs/`. Nothing in the vault is access-restricted; the split is
+The vault is organised by area. Each of the owner's own projects has its own
+folder under `Projects/`, holding its project page and its `Handoffs/`,
+`Tasks/`, `Notes/` and `Tooling/`; work for an employer is filed elsewhere and
+never mixes with it. Nothing in the vault is access-restricted; the split is
 filing, not permission. Follow the vault's own rules — the `obsidian-memory`
 and `handoff` skills carry them — including `vault-index build` and a `LOG/`
 entry after any page is created or moved.
@@ -260,8 +263,8 @@ that led to it stays in Obsidian.
 
 ## 11. Ending a session
 
-Update `ops/projects/manga2pdf-go-rewrite.md` before stopping, after any
-significant stage. Record:
+Update `Projects/Manga2pdf/Handoffs/manga2pdf-go-rewrite.md` before stopping,
+after any significant stage. Record:
 
 - what was done, and what was decided;
 - which checks were run and what they showed;
